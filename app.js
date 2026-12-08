@@ -1,224 +1,992 @@
-const app = document.querySelector('#app');
-const toastEl = document.querySelector('#toast');
-const authConfig = window.EPARCEL_CONFIG || {};
-let googleIdentityInitialized = false;
-const state = {
-  role: 'student', view: 'login', page: 'home', signup: false, authenticated: false, googleSubject: '', googleAccountNew: false, profileSetupRequired: false, demoOpen: false, parcelFilter: 'all', parcelSearch: '',
-  user: {name:'Aisyah Rahman', email:'aisyah@upm.edu.my', matric:'GS61234', phone:'012-345 6789', college:'KOSASS', block:'Raja Udang'},
-  parcels: [
-    {id:'EP-261207-1042',tracking:'JT239801452MY',courier:'J&T Express',recipient:'Aisyah Rahman',matric:'GS61234',item:'Parcel kecil · 0.8 kg',status:'ready',date:'7 Disember 2026',price:0},
-    {id:'EP-261206-0981',tracking:'SPXMY028451987',courier:'Shopee Express',recipient:'Aisyah Rahman',matric:'GS61234',item:'Parcel sederhana · 2.1 kg',status:'scheduled',date:'8 Disember 2026',price:2},
-    {id:'EP-261205-0834',tracking:'NJV38840120',courier:'Ninja Van',recipient:'Aisyah Rahman',matric:'GS61234',item:'Parcel kecil · 0.5 kg',status:'ready',date:'7 Disember 2026',price:0},
-    {id:'EP-261208-1112',tracking:'JTE508812923',courier:'J&T Express',recipient:'Aisyah Rahman',matric:'GS61234',item:'Parcel besar · 4.0 kg',status:'pending',date:'8 Disember 2026',price:3}
-  ],
-  notifications: true,
-  theme: 'light', language: 'ms', settingsOpen: false, notificationOpen: false, chatOpen: false, chatMessages: [], profilePhotoDraft: null,
-  bookings: [], transactions: [], statementPeriod: 'daily', transactionCategory: 'all'
+/* e-Parcel — app UI. Works in two modes:
+   • server mode  — when opened from `node server.js` (data shared by all devices)
+   • local mode   — when opened as static files (data kept in this browser) */
+'use strict';
+const $app = document.getElementById('app');
+const $sheet = document.getElementById('sheet-root');
+const $toast = document.getElementById('toast');
+const DBK = 'eparcel.db.v1', SK = 'eparcel.session.v1', PK = 'eparcel.prefs.v1';
+
+// ---------------------------------------------------------------- utils
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (v) => 'RM' + Number(v || 0).toFixed(2);
+const initials = (s) => (s || '?').split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+const first = (s) => (s || '').split(/\s+/)[0];
+const fmtDate = (d, o = { day: 'numeric', month: 'short', year: 'numeric' }) => new Date(d).toLocaleDateString(I18N.locale(), o);
+const fmtTime = (d) => new Date(d).toLocaleTimeString(I18N.locale(), { hour: 'numeric', minute: '2-digit' });
+const isoDay = (d) => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); };
+function ago(d) {
+  const s = (Date.now() - new Date(d)) / 1000;
+  if (s < 60) return 'baru sahaja'; if (s < 3600) return Math.floor(s / 60) + ' min lalu'; if (s < 86400) return Math.floor(s / 3600) + ' jam lalu';
+  return fmtDate(d);
+}
+function dayLabel(iso) {
+  const t = isoDay(new Date()), tm = isoDay(new Date(Date.now() + 864e5));
+  if (iso === t) return 'Hari ini'; if (iso === tm) return 'Esok';
+  return new Date(iso + 'T00:00').toLocaleDateString(I18N.locale(), { weekday: 'long', day: 'numeric', month: 'short' });
+}
+let toastTimer;
+function toast(msg, ok = true) {
+  $toast.innerHTML = (ok ? I('check', 'sm') : I('alert', 'sm')) + `<span>${esc(msg)}</span>`;
+  $toast.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $toast.classList.remove('show'), 3200);
+}
+const prefs = Object.assign({ theme: 'light', push: false }, (() => { try { return JSON.parse(localStorage.getItem(PK)) || {}; } catch { return {}; } })());
+const savePrefs = () => { try { localStorage.setItem(PK, JSON.stringify(prefs)); } catch {} };
+document.documentElement.dataset.theme = prefs.theme;
+function deviceName() {
+  const u = navigator.userAgent;
+  if (/iPhone/.test(u)) return 'iPhone'; if (/iPad/.test(u)) return 'iPad'; if (/Android/.test(u)) return /Mobile/.test(u) ? 'Telefon Android' : 'Tablet Android';
+  if (/Mac OS X/.test(u)) return 'Mac'; if (/Windows/.test(u)) return 'PC Windows'; if (/CrOS/.test(u)) return 'Chromebook'; if (/Linux/.test(u)) return 'Komputer Linux';
+  return 'Peranti ini';
+}
+
+// ---------------------------------------------------------------- icons
+const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/>',
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M13 8v8M17 8v8"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  checkc: '<circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.8 2.7L16 9.6"/>',
+  cal: '<rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 20a6.5 6.5 0 0 0-2.6-5.2"/>',
+  bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  wallet: '<rect x="3" y="6" width="18" height="14" rx="2.5"/><path d="M3 10h18M16 15h2"/>',
+  truck: '<path d="M2 6h12v10H2zM14 9h4l4 4v3h-8"/><circle cx="6.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01"/>',
+  logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/>',
+  right: '<path d="m9 5 7 7-7 7"/>', left: '<path d="m15 5-7 7 7 7"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  pin: '<path d="M12 21s7-6.2 7-11.5a7 7 0 1 0-14 0C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M4 20h16"/>',
+  print: '<path d="M7 9V3h10v6M7 17H4v-6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6h-3"/><path d="M7 14h10v7H7z"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14.5 8.5l2 2"/>',
+  finger: '<path d="M12 11v3a8 8 0 0 1-1 4M8.5 7.6A5 5 0 0 1 17 11v1.5M7 11a5 5 0 0 1 .4-2M17 16.5a14 14 0 0 1-.6 3M5 16a11 11 0 0 0 1-5 6 6 0 0 1 1-3.4M14.5 11.5v1a12 12 0 0 1-1.6 6.5M9.5 11v1.5a9.6 9.6 0 0 1-1.5 5"/>',
+  phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/>',
+  shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.1 7.5 9.5 4.3-1.4 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/>',
+  flash: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m14 6 4 4"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>'
 };
-state.profiles={
-  student:{...state.user,accountId:'GS61234',gender:'Perempuan',roleLabel:'Student'},
-  admin:{name:'Nadia MPK',email:'nadia@upm.edu.my',phone:'013-222 8899',accountId:'MPK-2041',adminType:'MPK',gender:'Perempuan',roleLabel:'Admin MPK'},
-  courier:{name:'Courier Demo',email:'courier@jtexpress.my',phone:'012-888 4422',accountId:'JT-88214',company:'J&T Express',gender:'Lelaki',roleLabel:'Courier'}
+const I = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+
+// ---------------------------------------------------------------- data store
+const webcrypto = window.crypto.subtle;
+const localAdapter = {
+  sha256: async (b) => new Uint8Array(await webcrypto.digest('SHA-256', b)),
+  verify: async (jwk, alg, sig, data) => {
+    if (alg === -7) {
+      const k = await webcrypto.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      return webcrypto.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, EP.derToRaw(sig), data);
+    }
+    const k = await webcrypto.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    return webcrypto.verify('RSASSA-PKCS1-v1_5', k, sig, data);
+  }
 };
-try{const savedProfiles=JSON.parse(localStorage.getItem('eparcel.profiles')||'{}');state.profiles={...state.profiles,...savedProfiles};state.theme=localStorage.getItem('eparcel.theme')||'light';state.language=localStorage.getItem('eparcel.language')||'ms';state.notifications=localStorage.getItem('eparcel.notifications')!=='off'}catch{}
-state.user={...state.profiles.student};
-document.documentElement.dataset.theme=state.theme;
-const statusMap={ready:['Sedia diambil','green'],scheduled:['Dijadualkan','amber'],pending:['Menunggu MPK','gray'],awaiting_payment:['Menunggu bayaran di kaunter','amber'],collected:['Selesai','gray']};
-const icon=(name)=>({home:'⌂',box:'▣',calendar:'▦',scan:'▧',users:'♙',bell:'♧',settings:'⚙',search:'⌕',camera:'◎',check:'✓',clock:'◷',wallet:'◈',truck:'▰',spark:'✦',logout:'↪',list:'☷',qr:'▦',counter:'▣',transactions:'↗'}[name]||'•');
-function toast(msg){toastEl.textContent=languageText(msg);toastEl.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>toastEl.classList.remove('show'),2800)}
-const englishTranslations={
- 'ISNIN, 7 DISEMBER 2026':'MONDAY, 7 DECEMBER 2026','SELAMAT DATANG KE E-PARCEL':'WELCOME TO E-PARCEL','Log masuk':'Sign in','Pilih bahagian demo, kemudian log masuk dengan Google.':'Choose a demo role, then sign in with Google.','Data dashboard demo akan digunakan selepas log masuk.':'Demo dashboard data will be used after sign-in.','Parcel kolej · Prototype':'College Parcel · Prototype','Kolej UPM · Prototype':'UPM College · Prototype','Menu utama':'Main menu','Parcel lebih teratur':'Organised parcels','Semua status dan jadual pengambilan anda dalam satu tempat.':'All parcel statuses and pickup schedules in one place.','Dashboard':'Dashboard','Laman Utama':'Home','Student':'Student','MPK':'MPK','Courier':'Courier','Jadual Ambil':'Pickup Schedule','Kelulusan':'Approvals','Kaunter':'Counter','Transaksi':'Transactions','Profil':'Profile','Parcel Saya':'My Parcels','Pengambilan':'Pickups','Daftar Parcel':'Register Parcel','Rekod Parcel':'Parcel Records','Tukar peranan':'Switch role','Tema dan tetapan':'Theme and settings','Notifikasi':'Notifications',
- 'Hai, courier 👋':'Hello, courier 👋','Ada parcel untuk anda? Semak status dan rancang masa pengambilan.':'Are you expecting a parcel? Check its status and plan your pickup.','Semak parcel':'Check parcels','Jumlah parcel aktif':'Active parcels','Sedia diambil':'Ready for pickup','Dijadualkan':'Scheduled','Apa yang anda nak buat?':'What would you like to do?','Lihat parcel yang menunggu anda':'View parcels waiting for you','Jadualkan pengambilan':'Schedule a pickup','Pilih hari supaya parcel disediakan':'Choose a day so your parcel is ready','Sahkan serahan':'Confirm handover','Hantar gambar parcel; MPK rekod bayaran di kaunter':'Send a parcel photo; MPK records payment at the counter','Parcel terkini':'Recent parcels','Lihat semua →':'View all →','Kurangkan masa menunggu':'Spend less time waiting','Pilih tarikh lebih awal. MPK akan sediakan parcel anda sebelum tiba.':'Choose a date in advance. MPK will prepare your parcel before you arrive.','Jadualkan sekarang':'Schedule now','Prototype demo · status dan AI ialah simulasi, belum disambungkan ke backend.':'Demo prototype · statuses and AI are simulated and not connected to a backend.',
- 'Dashboard MPK':'MPK Dashboard','Semak parcel, urus serahan di kaunter dan semak kutipan kolej.':'Review parcels, manage counter handovers and check college collections.','Menunggu kelulusan':'Awaiting approval','Dijadualkan untuk ambil':'Scheduled for pickup','Jumlah parcel direkod':'Total parcels recorded','Kaunter serahan':'Handover counter','student menunggu bayaran dan serahan':'students awaiting payment and handover','Transaksi & penyata':'Transactions & statements','Semak kutipan mengikut kaedah dan tempoh':'Review collections by method and period','Sediakan parcel ikut tarikh student':'Prepare parcels by student pickup date','Parcel menunggu kelulusan':'Parcels awaiting approval','Semua →':'View all →','Tiada parcel menunggu kelulusan 🎉':'No parcels are waiting for approval 🎉','Rekod bayaran di kaunter':'Record counter payments','Pilih tunai, QR atau pindahan bank ketika parcel diserahkan. Sistem akan susun rekod mengikut kaedah.':'Choose cash, QR or bank transfer at handover. Records are grouped by payment method.','Pengambilan seterusnya':'Upcoming pickups','Lihat jadual →':'View schedule →','Belum ada pengambilan dijadualkan.':'No pickups scheduled yet.',
- 'Hai, courier 👋':'Hello, courier 👋','Daftarkan parcel dengan imbas barcode dan gambar label.':'Register parcels by scanning the barcode and photographing the label.','Parcel dihantar hari ini':'Parcels sent today','Menunggu MPK approve':'Awaiting MPK approval','Telah diluluskan':'Approved','Scan barcode':'Scan barcode','Masukkan tracking number secara automatik':'Enter the tracking number automatically','Gambar label parcel':'Parcel label photo','AI demo cuba baca maklumat penerima':'Demo AI will try to read recipient details','AI bantu isi maklumat':'AI helps fill in details','Courier semak hasil bacaan sebelum hantar untuk kelulusan MPK.':'Courier reviews the extracted details before sending them to MPK for approval.','Aktiviti terkini':'Recent activity','Tiada tindakan tertunggak':'No outstanding actions','Tiada parcel menunggu kelulusan atau bayaran.':'No parcels are awaiting approval or payment.','Tiada parcel untuk diambil sekarang.':'No parcels are ready for pickup right now.',
- 'Parcel sedia diambil':'Parcel ready for pickup','Pengambilan dijadualkan':'Pickup scheduled','Bukti diterima · tunggu kaunter':'Proof received · awaiting counter','Menunggu bayaran di kaunter':'Awaiting counter payment','Selesai':'Completed','Baharu':'New','Menunggu MPK':'Awaiting MPK','Belum ada aktiviti parcel':'No parcel activity yet','Parcel yang anda daftar akan muncul di sini.':'Parcels you register will appear here.','Notifikasi dihidupkan':'Notifications on','Notifikasi dimatikan':'Notifications off','Matikan':'Turn off','Hidupkan':'Turn on','Tetapan pantas':'Quick settings','Tema dan notifikasi':'Theme and notifications','Pilih paparan e-Parcel':'Choose e-Parcel appearance','Cerah':'Light','Gelap':'Dark','Makluman parcel dan aktiviti':'Parcel and activity alerts',
- 'Parcel saya':'My parcels','Semua parcel':'All parcels','Semua parcel berdaftar untuk akaun anda.':'All parcels registered to your account.','Cari dan semak rekod parcel yang masuk.':'Search and review incoming parcel records.','Cari tracking, courier atau nama':'Search tracking number, courier or name','Semua status':'All statuses','Sedia diambil':'Ready for pickup','Dijadualkan':'Scheduled','Menunggu MPK':'Awaiting MPK','Menunggu bayaran':'Awaiting payment','Semua parcel ditemui.':'No parcels found.','Tiada parcel ditemui.':'No parcels found.','Butiran':'Details','Bayaran dibuat masa serahan di kaunter.':'Payment is made at the counter during handover.','Pilih parcel, hantar gambar bukti, kemudian buat bayaran kepada MPK di kaunter.':'Choose a parcel, send proof, then pay MPK at the counter.','Parcel anda untuk diambil':'Your parcels for pickup','Tip: jadualkan lebih awal':'Tip: schedule in advance','MPK boleh sediakan parcel anda mengikut tarikh yang dipilih.':'MPK can prepare your parcel for your selected date.','Bayaran semasa serahan':'Payment at handover','MPK pilih tunai, QR atau pindahan bank dan rekod transaksi di kaunter.':'MPK chooses cash, QR or bank transfer and records the transaction at the counter.',
- 'Email pelajar':'Student email','Nama penuh':'Full name','Email':'Email','Email Google':'Google email','No. telefon':'Phone number','No. matrik':'Student ID','Jantina':'Gender','Pilih jantina':'Select gender','Lelaki':'Male','Perempuan':'Female','Kolej':'College','Blok':'Block','Gambar profil':'Profile photo','Pilih gambar atau ambil gambar menggunakan kamera.':'Choose a photo or take one with your camera.','Simpan perubahan':'Save changes','Simpan dan teruskan':'Save and continue','Lengkapkan profil':'Complete your profile','Lengkapkan profil untuk teruskan':'Complete your profile to continue','Lengkapkan maklumat ini sebelum menggunakan e-Parcel.':'Complete these details before using e-Parcel.','Edit profil':'Edit profile','Maklumat ini disimpan pada profil demo dalam browser ini.':'This information is saved to your demo profile in this browser.','Batal':'Cancel','Tutup':'Close','Pilih kolej':'Choose a college','Contoh: GS61234':'Example: GS61234','Pilih blok':'Choose a block','Simpan':'Save','Log keluar':'Sign out','Hantar':'Submit','Cari':'Search','Pilih tarikh':'Choose a date','Semua':'All',
- 'Butiran penuh parcel':'Full parcel details','Status':'Status','Courier':'Courier','Penerima':'Recipient','Butiran / saiz':'Details / size','Tarikh':'Date','Lokasi simpanan · isi oleh MPK':'Storage location · entered by MPK','Contoh: Rak B-04':'Example: Shelf B-04','Courier tidak perlu mengisi lokasi simpanan.':'Courier does not need to enter a storage location.','Lokasi pengambilan':'Pickup location','Bayaran direkod MPK di kaunter':'Payment recorded by MPK at the counter','Lokasi simpan':'Storage location','Belum ditetapkan oleh MPK':'Not set by MPK yet','Maklumat penerima daripada barcode/gambar label perlu disahkan oleh MPK. AI extraction dalam prototaip ini disimulasikan.':'MPK must verify recipient details from the barcode or label photo. AI extraction is simulated in this prototype.','Simpan lokasi':'Save location','ID':'ID','Tracking':'Tracking number','No. transaksi':'Transaction number','Tarikh serahan':'Handover date','Rekod bayaran di kaunter':'Record counter payment','Kaedah bayaran diterima':'Payment method received','Jumlah diterima (RM)':'Amount received (RM)','No. rujukan transaksi':'Transaction reference','Tunai':'Cash','Pindahan bank':'Bank transfer','Sahkan bayaran & serahan':'Confirm payment & handover','Masukkan nombor rujukan untuk bayaran QR atau pindahan bank.':'Enter a reference number for QR or bank transfer payments.',
- 'Jadualkan pengambilan':'Schedule a pickup','Pilih parcel dan hari anda akan datang. Bayaran dibuat di kaunter semasa serahan.':'Choose a parcel and the day you will come. Payment is made at the counter during handover.','Tarikh pengambilan':'Pickup date','MPK akan nampak senarai parcel mengikut tarikh ini.':'MPK will see the parcel list for this date.','Sahkan jadual':'Confirm schedule','Hantar bukti serahan':'Submit handover proof','Ambil gambar parcel yang diterima. MPK akan semak padanan dan rekod bayaran semasa serahan di kaunter.':'Take a photo of the parcel received. MPK will verify it and record payment at the counter.','Ambil gambar parcel / label':'Take a photo of the parcel / label','Padanan AI (simulasi)':'AI match (simulation)','Gambar dihantar untuk MPK semak bersama parcel sebenar.':'The photo is sent to MPK to compare with the actual parcel.','Hantar kepada MPK':'Send to MPK','Daftar parcel baharu':'Register a new parcel','Scan barcode, ambil gambar label dan semak cadangan AI sebelum hantar.':'Scan the barcode, photograph the label and review AI suggestions before submitting.','Nombor tracking':'Tracking number','Scan barcode atau masukkan manual':'Scan barcode or enter manually','Gambar label':'Label photo','Sila lengkapkan semua maklumat profil dahulu.':'Please complete all profile details first.','Lengkapkan profil dahulu sebelum menggunakan e-Parcel.':'Complete your profile before using e-Parcel.','Maklumat akaun Google tak dapat dibaca. Cuba log masuk sekali lagi.':'Google account details could not be read. Please sign in again.','Akaun demo berjaya didaftarkan.':'Demo account registered successfully.','Tiada parcel sedia untuk dijadualkan.':'No parcels are ready to schedule.','Tiada parcel yang boleh disahkan.':'No parcels can be confirmed.','Pilih sekurang-kurangnya satu parcel.':'Select at least one parcel.','Profil berjaya dikemas kini.':'Profile updated successfully.','Maklumat profil berjaya dikemas kini.':'Profile updated successfully.','Tiada transaksi untuk pilihan ini.':'No transactions for this selection.','Belum ada transaksi untuk pilihan ini.':'No transactions for this selection.','Tunjuk semua transaksi':'Show all transactions','Kategori bayaran':'Payment categories','Penyata demo berdasarkan rekod bayaran di kaunter. Semakan akhir dan rekonsiliasi dibuat oleh MPK.':'Demo statement based on counter payment records. MPK performs the final review and reconciliation.'
+async function pbkdf2(pw, saltHex) {
+  const key = await webcrypto.importKey('raw', new TextEncoder().encode(String(pw)), 'PBKDF2', false, ['deriveBits']);
+  const salt = Uint8Array.from(saltHex.match(/../g).map((h) => parseInt(h, 16)));
+  return EP.hex(new Uint8Array(await webcrypto.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 150000 }, key, 256)));
+}
+async function api(method, url, data) {
+  const r = await fetch(url, { method, credentials: 'same-origin', headers: data ? { 'Content-Type': 'application/json' } : {}, body: data ? JSON.stringify(data) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || 'Tidak dapat menghubungi pelayan.'); e.userFacing = true; throw e; }
+  return j;
+}
+// WebAuthn JSON <-> binary
+const toCreate = (o) => ({ ...o, challenge: EP.b64u.dec(o.challenge), user: { ...o.user, id: EP.b64u.dec(o.user.id) }, excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: EP.b64u.dec(c.id) })) });
+const toGet = (o) => ({ ...o, challenge: EP.b64u.dec(o.challenge), allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: EP.b64u.dec(c.id) })) });
+function credJSON(c) {
+  const r = c.response, e = (b) => (b ? EP.b64u.enc(new Uint8Array(b)) : null);
+  return { id: c.id, rawId: e(c.rawId), type: c.type, response: { clientDataJSON: e(r.clientDataJSON), attestationObject: e(r.attestationObject), authenticatorData: e(r.authenticatorData), signature: e(r.signature), userHandle: e(r.userHandle) } };
+}
+const passkeySupported = () => !!(window.PublicKeyCredential && window.isSecureContext && location.protocol !== 'file:');
+
+const Store = {
+  mode: 'local', ai: null, v: { me: null },
+  async init() {
+    if (location.protocol.startsWith('http')) {
+      try { const r = await fetch('api/health', { cache: 'no-store' }); if (r.ok) { const h = await r.json(); if (h.mode === 'server') { this.mode = 'server'; this.ai = h.ai || null; } } } catch {}
+    }
+    await this.refresh(); this.listen();
+  },
+  load() { try { const d = JSON.parse(localStorage.getItem(DBK)); return d && d.users ? d : EP.emptyDb(); } catch { return EP.emptyDb(); } },
+  persist(db) {
+    try { localStorage.setItem(DBK, JSON.stringify(db)); }
+    catch { const e = new Error('Storan browser penuh. Padam gambar lama atau guna mod pelayan.'); e.userFacing = true; throw e; }
+  },
+  meIn(db) { const id = localStorage.getItem(SK); return db.users.find((u) => u.id === id) || null; },
+  async refresh() {
+    if (this.mode === 'server') this.v = await api('GET', 'api/state');
+    else { const db = this.load(); this.v = EP.view(db, this.meIn(db)); }
+    Notifier.check(this.v);
+  },
+  async act(action, payload = {}) {
+    if (this.mode === 'server') { const r = await api('POST', 'api/action', { action, payload }); this.v = r.view; Notifier.check(this.v); return r.result; }
+    const db = this.load(); const me = this.meIn(db);
+    const res = EP.actions[action](db, me, payload); this.persist(db); await this.refresh(); return res;
+  },
+  async signup(p) {
+    if (String(p.password || '').length < 6) EP.fail('Kata laluan sekurang-kurangnya 6 aksara.');
+    if (this.mode === 'server') { this.v = await api('POST', 'api/signup', p); return; }
+    const db = this.load(); const salt = EP.hex(EP.rand(16));
+    const { password, ...rest } = p;
+    const u = EP.createUser(db, { ...rest, salt, hash: await pbkdf2(password, salt) });
+    this.persist(db); localStorage.setItem(SK, u.id); await this.refresh();
+  },
+  async googleLogin(credential, role) {
+    if (this.mode !== 'server') EP.fail('Log masuk Google perlukan pelayan e-Parcel. Jalankan `node server.js` dahulu.');
+    const result = await api('POST', 'api/google/login', { credential, role });
+    if (result.newAccount) return result;
+    this.v = result; Notifier.prime(this.v); return result;
+  },
+  async googleSignup(credential, profile, role) {
+    if (this.mode !== 'server') EP.fail('Pendaftaran Google perlukan pelayan e-Parcel. Jalankan `node server.js` dahulu.');
+    this.v = await api('POST', 'api/google/signup', { credential, profile, role });
+    Notifier.prime(this.v); return this.v;
+  },
+  async login(id, pw) {
+    if (this.mode === 'server') { this.v = await api('POST', 'api/login', { id, password: pw }); Notifier.prime(this.v); return; }
+    const db = this.load(); const u = EP.findByLogin(db, id);
+    if (!u || (await pbkdf2(pw || '', u.salt)) !== u.hash) EP.fail('Email/no. matrik atau kata laluan salah.');
+    localStorage.setItem(SK, u.id); await this.refresh(); Notifier.prime(this.v);
+  },
+  async logout() {
+    if (this.mode === 'server') await api('POST', 'api/logout', {}); else localStorage.removeItem(SK);
+    this.v = { me: null }; await this.refresh();
+  },
+  async addPasskey(name) {
+    if (!passkeySupported()) EP.fail('Passkey perlukan sambungan HTTPS dan browser yang menyokong passkey.');
+    if (this.mode === 'server') {
+      const o = await api('POST', 'api/passkey/register/options', {});
+      const c = await navigator.credentials.create({ publicKey: toCreate(o.publicKey) });
+      this.v = await api('POST', 'api/passkey/register/verify', { challengeId: o.challengeId, credential: credJSON(c), name });
+      return;
+    }
+    const db = this.load(); const me = this.meIn(db);
+    const challenge = EP.b64u.enc(EP.rand(32)), rpId = location.hostname;
+    const c = await navigator.credentials.create({ publicKey: toCreate(EP.passkeyCreateOptions(me, challenge, rpId)) });
+    const key = await EP.verifyRegistration(credJSON(c), { challenge, origins: [location.origin], rpId }, localAdapter);
+    key.name = name; me.passkeys = me.passkeys || []; me.passkeys.push(key); db.rev++;
+    this.persist(db); await this.refresh();
+  },
+  async passkeyLogin() {
+    if (this.mode === 'server') {
+      const o = await api('POST', 'api/passkey/login/options', {});
+      const c = await navigator.credentials.get({ publicKey: toGet(o.publicKey) });
+      this.v = await api('POST', 'api/passkey/login/verify', { challengeId: o.challengeId, credential: credJSON(c) }); Notifier.prime(this.v); return;
+    }
+    const challenge = EP.b64u.enc(EP.rand(32)), rpId = location.hostname;
+    const c = await navigator.credentials.get({ publicKey: toGet(EP.passkeyGetOptions(challenge, rpId)) });
+    const db = this.load(); const cred = credJSON(c);
+    const { user, stored } = EP.userByCredential(db, cred);
+    await EP.verifyAssertion(cred, stored, { challenge, origins: [location.origin], rpId }, localAdapter);
+    this.persist(db); localStorage.setItem(SK, user.id); await this.refresh(); Notifier.prime(this.v);
+  },
+  listen() {
+    if (this.mode === 'server') {
+      try {
+        const es = new EventSource('api/events');
+        es.onmessage = async (e) => { if (this.v.me && Number(e.data) !== this.v.rev) { await this.refresh().catch(() => {}); render(); } };
+      } catch {}
+      document.addEventListener('visibilitychange', async () => { if (!document.hidden) { await this.refresh().catch(() => {}); render(); } });
+    } else {
+      window.addEventListener('storage', async (e) => { if (e.key === DBK || e.key === SK) { await this.refresh(); render(); } });
+    }
+  }
 };
-Object.assign(englishTranslations,{
- 'Semua parcel':'All parcels','Parcel saya':'My parcels','Semua parcel berdaftar untuk akaun anda.':'All parcels registered to your account.','Cari dan semak rekod parcel yang masuk.':'Search and review incoming parcel records.','+ Daftar':'+ Register','Pilih tarikh':'Choose date','Serah parcel':'Hand over parcel','Lihat':'View','Parcel':'Parcel','Pengambilan parcel':'Parcel pickup','Pilih parcel, hantar gambar bukti, kemudian buat bayaran kepada MPK di kaunter.':'Choose a parcel, submit a photo as proof, then pay MPK at the counter.','Jadualkan':'Schedule','Parcel anda untuk diambil':'Your parcels for pickup','Tip: jadualkan lebih awal':'Tip: schedule in advance','MPK boleh sediakan parcel anda mengikut tarikh yang dipilih.':'MPK can prepare your parcel for the selected date.','Bayaran semasa serahan':'Payment at handover','MPK pilih tunai, QR atau pindahan bank dan rekod transaksi di kaunter.':'MPK selects cash, QR or bank transfer and records the transaction at the counter.','Penerima:':'Recipient:','AI telah ekstrak · semak maklumat':'AI extracted · review details','Approve':'Approve','Kelulusan parcel':'Parcel approvals','Semak hasil ekstrak AI, kemudian approve parcel yang betul.':'Review the AI extraction, then approve the correct parcel.','Semakan manusia diperlukan':'Human review required','AI hanya cadangkan butiran daripada barcode dan gambar label. Pastikan nama dan nombor matrik tepat sebelum approve.':'AI only suggests details from the barcode and label photo. Check the name and student ID before approving.','parcel menunggu':'parcels waiting','Semua parcel sudah disemak 🎉':'All parcels have been reviewed 🎉','Jadual pengambilan':'Pickup schedule','Senarai parcel yang perlu disediakan mengikut tarikh pilihan student.':'Parcels to prepare by the student’s selected date.','Semua kolej':'All colleges','serahan menunggu':'handovers waiting','Padankan bukti gambar, kutip bayaran dan sahkan parcel diserahkan.':'Match the photo proof, collect payment and confirm parcel handover.','MPK pilih kaedah bayaran dan rekod transaksi apabila bayaran diterima.':'MPK selects the payment method and records the transaction when payment is received.','Proses bayaran →':'Process payment →','Tiada student menunggu di kaunter sekarang.':'No students are waiting at the counter right now.',
- 'Transaksi & penyata':'Transactions & statements','Kutipan hari ini · pilih ringkasan untuk buka transaksi berkaitan.':'Today’s collections · select a summary to view related transactions.','Cetak / Simpan PDF':'Print / Save PDF','Harian':'Daily','Mingguan':'Weekly','Bulanan':'Monthly','Muat turun penyata CSV':'Download CSV statement','Jumlah kutipan · Hari ini':'Total collections · Today','Tunai':'Cash','QR & pindahan bank':'QR & bank transfer','Sejarah transaksi · Hari ini':'Transaction history · Today','Sejarah transaksi · Minggu ini':'Transaction history · This week','Sejarah transaksi · Bulan ini':'Transaction history · This month','Minggu ini':'This week','Bulan ini':'This month','Semua kaedah':'All methods','Tunjuk semua transaksi':'Show all transactions','Kategori bayaran':'Payment categories','Belum ada transaksi untuk pilihan ini.':'No transactions for this selection.','Tekan untuk lihat rekod transaksi':'Select to view transactions','Tekan untuk lihat transaksi':'Select to view transactions','Tekan untuk butiran penuh →':'Select for full details →','Buka semua butiran transaksi':'Open all transaction details','No transaksi':'Transaction ID','Tarikh dan masa':'Date and time','Nama student':'Student name','No matrik':'Student ID','Kategori bayaran':'Payment category','Jumlah RM':'Amount (RM)','No rujukan':'Reference number','Penyata demo berdasarkan rekod bayaran di kaunter. Semakan akhir dan rekonsiliasi dibuat oleh MPK.':'Demo statement based on counter payment records. MPK performs the final review and reconciliation.',
- 'Daftar parcel baharu':'Register a new parcel','Scan barcode, ambil gambar label dan semak cadangan AI sebelum hantar.':'Scan the barcode, photograph the label and review AI suggestions before submitting.','1. Scan barcode':'1. Scan barcode','2. Gambar label parcel':'2. Parcel label photo','3. Semak maklumat':'3. Review details','Scan atau masukkan manual':'Scan or enter manually','Akan diisi daripada label':'Will be filled from the label','Semak dengan penerima':'Confirm with recipient','Syarikat courier':'Courier company','Saiz parcel':'Parcel size','Parcel kecil':'Small parcel','Parcel sederhana':'Medium parcel','Parcel besar':'Large parcel','Lain-lain':'Other','Perlu pengesahan':'Needs verification','✦ Baca label dengan AI':'✦ Read label with AI','Hantar untuk MPK approve →':'Send to MPK for approval →','AI extraction dan barcode scan dalam prototaip ini ialah simulasi. Sambungan sebenar perlukan model OCR dan backend.':'AI extraction and barcode scanning are simulated in this prototype. A real integration needs an OCR model and backend.',
- 'Profil akaun':'Account profile','Semak dan kemas kini maklumat akaun anda.':'View and update your account information.','Edit profil':'Edit profile','Nama syarikat courier':'Courier company','Jenis admin':'Admin type','Staff':'Staff','Admin':'Admin','Kelulusan parcel':'Parcel approvals','Jadual pengambilan':'Pickup schedule','Kaunter serahan':'Handover counter','Transaksi & penyata':'Transactions & statements','Daftar parcel':'Register parcel','Semua parcel':'All parcels','Parcel terkini':'Recent parcels','Rekod parcel':'Parcel records','Status parcel dikemas kini':'Parcel status updated','Parcel diluluskan':'Parcel approved','Tiada parcel ditemui.':'No parcels found.','Tiada parcel untuk diambil sekarang.':'No parcels are ready for pickup right now.','Tiada parcel sedia untuk dijadualkan.':'No parcels are ready to schedule.','Pilih sekurang-kurangnya satu parcel.':'Select at least one parcel.','Tiada parcel yang boleh disahkan.':'No parcels can be confirmed.','Tiada tindakan tertunggak':'No outstanding actions','Tiada parcel menunggu kelulusan atau bayaran.':'No parcels are awaiting approval or payment.','Sedia':'Ready','Jadual':'Schedule','Tunai':'Cash','Pindahan bank':'Bank transfer','Simpan lokasi':'Save location','Butiran penuh parcel':'Full parcel details','Lokasi simpan':'Storage location','Lokasi pengambilan':'Pickup location','Bayaran':'Payment','Tarikh serahan':'Handover date','Bayaran direkod MPK di kaunter':'Payment recorded by MPK at the counter','Parcel disahkan':'Parcel confirmed','Parcel diluluskan dan student boleh jadualkan pengambilan.':'Parcel approved; the student can now schedule a pickup.','Pengambilan dijadualkan pada':'Pickup scheduled for','Akaun demo berjaya didaftarkan.':'Demo account registered successfully.','Profil dikemas kini untuk sesi ini, tetapi browser tak dapat menyimpannya.':'Profile updated for this session, but the browser could not save it.','Gambar berjaya dihantar kepada MPK.':'Photo sent to MPK successfully.','Cari tracking, courier atau nama':'Search tracking number, courier or name','Semua status':'All statuses','Menunggu bayaran':'Awaiting payment','Menunggu MPK':'Awaiting MPK','Selesai':'Completed','Sedia diambil':'Ready for pickup','Dijadualkan':'Scheduled','Lelaki':'Male','Perempuan':'Female','Nama penuh':'Full name','No. telefon':'Phone number','Jantina':'Gender','Kolej':'College','Blok':'Block','Jadualkan sekarang':'Schedule now','Lihat semua →':'View all →','Semua →':'View all →','Lihat jadual →':'View schedule →','Hantar bukti serahan':'Submit handover proof','Hantar kepada MPK':'Send to MPK','Butiran':'Details','Batal':'Cancel','Tutup':'Close','Bukan sekarang':'Not now','Nanti':'Later','Baca label dengan AI':'Read label with AI','Sahkan jadual':'Confirm schedule','Jadualkan pengambilan':'Schedule a pickup','Sahkan bayaran & serahan':'Confirm payment & handover','Log keluar':'Sign out','Daftar sekarang':'Register now','English':'English','Bahasa Melayu':'Bahasa Melayu',
- 'Tiada parcel sedia untuk diambil sekarang.':'No parcels are ready for pickup right now.','Sila pilih gambar parcel dahulu.':'Please choose a parcel photo first.','Semak parcel dahulu.':'Review the parcel first.','Gambar label parcel':'Parcel label photo','Pilih gambar atau ambil gambar menggunakan kamera.':'Choose a photo or take one with your camera.','Rujukan QR / pindahan bank':'QR / bank transfer reference','Kata laluan':'Password','Tukar ke English':'Switch to English','Tukar ke Bahasa Melayu':'Switch to Bahasa Melayu'
-});
-Object.assign(englishTranslations,{
- 'Bahasa / Language':'Language','Pilih bahasa paparan':'Choose display language','Pilih paparan e-Parcel':'Choose e-Parcel appearance','PENGAMBILAN':'PICKUP','Bantuan e-Parcel':'e-Parcel Help','Soalan lazim':'Frequently asked questions','Taip soalan anda…':'Type your question…','Jawapan FAQ demo · tidak menggantikan bantuan MPK':'Demo FAQ answers · does not replace MPK assistance','Pilih topik atau taip soalan.':'Choose a topic or type a question.','Macam mana nak semak parcel?':'How do I check my parcel?','Buka Parcel Saya. Kad status akan tunjuk parcel yang sedia, dijadualkan atau sudah diserahkan.':'Open My Parcels. The status card shows parcels that are ready, scheduled or handed over.','Macam mana nak jadualkan pengambilan?':'How do I schedule a pickup?','Tekan Jadualkan Pengambilan, pilih parcel dan tarikh. MPK akan nampak senarai untuk disediakan.':'Select Schedule Pickup, choose a parcel and date. MPK will see the list to prepare.','Bila dan macam mana saya bayar?':'When and how do I pay?','Bayaran dibuat masa serahan di kaunter. Pilih tunai, QR atau pindahan bank dan admin rekodkan bayaran.':'Pay at the counter during handover. Choose cash, QR or bank transfer; the admin will record it.','Apa bukti serahan yang diperlukan?':'What proof of handover is required?','Ambil gambar parcel atau label. Sistem akan cuba padankan dengan parcel dalam akaun anda.':'Take a photo of the parcel or label. The system will try to match it to your parcel.','Macam mana nak approve parcel?':'How do I approve a parcel?','Buka Kelulusan, semak nama, nombor matrik dan tracking daripada label, kemudian tekan Approve.':'Open Approvals, check the name, student ID and tracking number against the label, then select Approve.','Di mana senarai pengambilan?':'Where is the pickup list?','Buka Jadual Ambil atau klik kad “Dijadualkan untuk ambil” di dashboard.':'Open Pickup Schedule or select the “Scheduled for pickup” dashboard card.','Apa perlu dibuat jika AI salah baca?':'What should I do if AI reads the label incorrectly?','Semak maklumat parcel dengan label asal sebelum approve. Betulkan butiran dahulu dalam sistem sebenar.':'Check parcel details against the original label before approving. Correct the details first.','Macam mana rekod bayaran?':'How do I record a payment?','Semasa serahan, pilih kaedah bayaran dan rekod jumlah. Rekod transaksi patut disimpan bersama rekod parcel.':'At handover, select the payment method and enter the amount. Keep the transaction with the parcel record.','Macam mana nak scan barcode?':'How do I scan a barcode?','Buka Daftar Parcel dan tekan Scan. Jika scanner tak tersedia, masukkan tracking number secara manual.':'Open Register Parcel and select Scan. If a scanner is unavailable, enter the tracking number manually.','AI tak dapat baca label?':'AI cannot read the label?','Ambil gambar yang terang dan jelas. Semak cadangan AI; jika masih salah, betulkan penerima dan nombor matrik secara manual.':'Take a clear, well-lit photo. Review the AI suggestion and correct the recipient or student ID if needed.','Macam mana hantar parcel untuk approve?':'How do I submit a parcel for approval?','Lengkapkan tracking dan gambar label, semak maklumat penerima, kemudian tekan Hantar untuk MPK approve.':'Enter the tracking number and label photo, review the recipient details, then submit it to MPK for approval.','Kenapa tracking number ditolak?':'Why was the tracking number rejected?','Sistem mengesan nombor tracking yang sama telah direkod. Semak rekod parcel sebelum hantar semula.':'This tracking number is already recorded. Check the parcel records before submitting again.','Tiada jawapan tepat. Cuba pilih salah satu topik FAQ di bawah atau hubungi':'I could not find an exact answer. Choose an FAQ topic below or contact','Rekod bayaran berjaya disimpan.':'Payment recorded successfully.','Parcel berjaya didaftarkan dan menunggu kelulusan MPK.':'Parcel registered and awaiting MPK approval.','Tracking number sudah wujud.':'Tracking number already exists.','Pilih parcel terlebih dahulu.':'Choose a parcel first.','Tiada parcel ditemui.':'No parcels found.','Permintaan berjaya dihantar.':'Request submitted successfully.','Pembayaran berjaya direkod.':'Payment recorded successfully.','Anda perlu lengkapkan profil dahulu.':'You need to complete your profile first.'
-});
-Object.assign(englishTranslations,{'Butiran penuh transaksi':'Full transaction details','Status bayaran':'Payment status','Direkod · parcel diserahkan':'Recorded · parcel handed over','Jumlah diterima':'Amount received','ID parcel':'Parcel ID','Direkod oleh':'Recorded by','Parcel sedia untuk dijadualkan':'Parcel ready to schedule','Semak hasil ekstrak AI':'Review AI extraction','Nama penerima (cadangan AI)':'Recipient name (AI suggestion)','Lokasi simpanan':'Storage location','Scan atau masukkan manual':'Scan or enter manually','Sila pilih tarikh pengambilan.':'Please select a pickup date.','Tarikh dan masa':'Date and time','No. rujukan':'Reference number','Nama student':'Student name','No. matrik':'Student ID','Kutipan hari ini':'Today’s collections','Kutipan minggu ini':'This week’s collections','Kutipan bulan ini':'This month’s collections','Tunjuk semua transaksi':'Show all transactions','Print / Save PDF':'Print / Save PDF','Pengesahan':'Confirmation','Pilih kaedah bayaran':'Select payment method','Semua kaedah':'All methods'});
-Object.assign(englishTranslations,{'Pilih bahagian demo, kemudian daftar atau log masuk dengan Google.':'Choose a demo section, then register or sign in with Google.','Pilih bahagian untuk pratonton':'Choose a section to preview','Sedang dipaparkan':'Currently selected','Buka dashboard demo':'Open demo dashboard','Akaun e-Parcel demo berjaya didaftarkan.':'Your e-Parcel demo account has been created.','Selamat kembali ke e-Parcel.':'Welcome back to e-Parcel.'});
-Object.assign(englishTranslations,{'Tema':'Theme','Ambil atau muat naik gambar label':'Take or upload a label photo','Parcel baharu menunggu kelulusan':'New parcel awaiting approval'});
-Object.assign(englishTranslations,{
- 'Parcel sampai.':'Parcels delivered.','Urus dengan mudah.':'Managed with ease.','Parcel kolej, lebih teratur':'College parcels, better organised.','Dibina untuk komuniti kolej UPM':'Built for the UPM college community.','Nama kolej':'College name','Pilih':'Select','Bantuan':'Help','Bantuan e-Parcel':'e-Parcel Help','Tiada pengambilan dijadualkan.':'No pickups scheduled.','Bahasa / Language':'Language','Nama':'Name','Passkey untuk akaun e-Parcel':'Passkey for your e-Parcel account','Passkey disimpan oleh password manager/platform anda. e-Parcel hanya menyimpan public key pada server.':'Passkeys are stored by your password manager or device platform. e-Parcel only stores the public key on the server.','Pendaftaran passkey sebenar akan aktif selepas backend auth dikonfigurasi.':'Passkey registration will be available after the authentication backend is configured.'
-});
-Object.assign(englishTranslations,{
- 'AI demo jumpa cadangan nama dan nombor matrik. Sila semak.':'The demo AI found a suggested name and student ID. Please review it.','Barcode demo berjaya discan.':'Demo barcode scanned successfully.','Bukti dihantar. Sila tunjuk parcel kepada MPK untuk pengesahan dan bayaran di kaunter.':'Proof submitted. Please show the parcel to MPK for verification and payment at the counter.','Daftar passkey memerlukan akaun yang disahkan oleh server.':'Passkey registration requires a server-verified account.','MPK perlu isi lokasi simpanan.':'MPK must enter the storage location.','Masukkan jumlah bayaran yang sah.':'Enter a valid payment amount.','Masukkan nombor tracking dahulu.':'Enter a tracking number first.','Muat naik gambar parcel sebelum hantar.':'Upload a parcel photo before submitting.','Parcel dihantar. MPK akan menerima notifikasi untuk approve.':'Parcel submitted. MPK will be notified to approve it.','Parcel ini tiada dalam barisan kaunter.':'This parcel is not in the counter queue.','Passkey berjaya didaftarkan pada akaun ini.':'Passkey registered to this account successfully.','Passkey perlukan backend WebAuthn yang belum dikonfigurasi.':'Passkeys require a WebAuthn backend, which has not been configured yet.','Passkey perlukan browser yang serasi dan sambungan HTTPS (localhost boleh untuk demo).':'Passkeys require a compatible browser and HTTPS (localhost is allowed for the demo).','Passkey perlukan browser yang serasi dan sambungan HTTPS.':'Passkeys require a compatible browser and HTTPS.','Scan atau masukkan tracking number dahulu.':'Scan or enter a tracking number first.'
-});
-Object.assign(englishTranslations,{'Daftar passkey':'Set up passkey'});
-Object.assign(englishTranslations,{'Student perlu guna akaun Google pelajar UPM (@student.upm.edu.my).':'Students must use a UPM student Google account (@student.upm.edu.my).','MPK perlu guna akaun Google staf UPM (@upm.edu.my).':'MPK staff must use a UPM Google account (@upm.edu.my).','Courier perlu guna akaun Gmail (@gmail.com).':'Couriers must use a Gmail account (@gmail.com).','Buka bantuan AI':'Open AI help'});Object.assign(englishTranslations,{'Semak parcel, pilih masa pengambilan dan teruskan hari anda. Semua urusan parcel kolej di satu tempat.':'Check your parcels, choose a pickup time and get on with your day. All your college parcel services in one place.'});function languageText(text){const value=String(text??'');if(state.language!=='en')return value;if(englishTranslations[value])return englishTranslations[value];let result=value;for(const [ms,en] of Object.entries(englishTranslations).sort((a,b)=>b[0].length-a[0].length)){if(ms===en)continue;const escaped=ms.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');const pattern=new RegExp('(^|[^A-Za-z0-9])'+escaped+'(?=$|[^A-Za-z0-9])','g');result=result.replace(pattern,(_match,prefix)=>prefix+en)}result=result.replace(/^Hai,\s*(.+?)\s*👋$/,'Hi, $1 👋').replace(/^Hai (.+?)! Saya boleh bantu soalan lazim (student|MPK|courier)\./,'Hi $1! I can help with frequently asked questions for $2.').replace(/^(\d+) rekod$/,'$1 records').replace(/^(\d+) parcel menunggu$/,'$1 parcels waiting').replace(/^(\d+) serahan menunggu$/,'$1 handovers waiting').replace(/^Kutipan (hari ini|minggu ini|bulan ini) · pilih ringkasan untuk buka transaksi berkaitan\.$/,(match,period)=>`Collections ${{'hari ini':'today','minggu ini':'this week','bulan ini':'this month'}[period]} · select a summary to view related transactions.`).replace(/(\d+) student menunggu bayaran dan serahan/,'$1 students awaiting payment and handover');for(const [ms,en] of Object.entries({Januari:'January',Februari:'February',Mac:'March',April:'April',Mei:'May',Jun:'June',Julai:'July',Ogos:'August',September:'September',Oktober:'October',November:'November',Disember:'December',Isnin:'Monday',Selasa:'Tuesday',Rabu:'Wednesday',Khamis:'Thursday',Jumaat:'Friday',Sabtu:'Saturday',Ahad:'Sunday'}))result=result.replace(new RegExp('\\b'+ms+'\\b','g'),en);return result}
-function applyLanguage(root=document){if(!root)return;document.documentElement.lang=state.language==='en'?'en':'ms';document.title=state.language==='en'?'e-Parcel — College Parcel Management':'e-Parcel — Pengurusan parcel kolej';if(state.language!=='en')return;const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){const raw=node.nodeValue,trimmed=raw.trim();if(!trimmed)continue;const translated=languageText(trimmed);if(translated!==trimmed)node.nodeValue=raw.replace(trimmed,translated)}root.querySelectorAll?.('[placeholder],[title],[aria-label],[alt]').forEach(el=>['placeholder','title','aria-label','alt'].forEach(attr=>{const value=el.getAttribute(attr);if(value){const translated=languageText(value);if(translated!==value)el.setAttribute(attr,translated)}}))}
-const malaysiaTimeZone='Asia/Kuala_Lumpur';
-function malaysiaLocale(){return state.language==='en'?'en-MY':'ms-MY'}
-function malaysiaDateKey(date=new Date()){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:malaysiaTimeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);const part=Object.fromEntries(parts.map(x=>[x.type,x.value]));return `${part.year}-${part.month}-${part.day}`}
-function malaysiaDateFromKey(key){return new Date(`${key}T12:00:00+08:00`)}
-function formatMalaysiaDate(date,options={day:'numeric',month:'long',year:'numeric'}){return new Intl.DateTimeFormat(malaysiaLocale(),{timeZone:malaysiaTimeZone,...options}).format(date)}
-function formatMalaysiaDateTime(date){return new Intl.DateTimeFormat(malaysiaLocale(),{timeZone:malaysiaTimeZone,day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date)}
-function malaysiaClockText(date=new Date()){const dateText=formatMalaysiaDate(date,{weekday:'long',day:'numeric',month:'long',year:'numeric'}).toLocaleUpperCase(malaysiaLocale());const timeText=new Intl.DateTimeFormat(malaysiaLocale(),{timeZone:malaysiaTimeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);return `${dateText} · ${timeText} MYT`}
-function updateMalaysiaClock(){const clock=document.querySelector('#malaysia-clock');if(clock)clock.textContent=malaysiaClockText()}
-function malaysiaWeekRange(date=new Date()){const [year,month,day]=malaysiaDateKey(date).split('-').map(Number);const today=new Date(Date.UTC(year,month-1,day,12));const offset=(today.getUTCDay()+6)%7;const start=new Date(today);start.setUTCDate(start.getUTCDate()-offset);const end=new Date(start);end.setUTCDate(end.getUTCDate()+6);const dayFmt=new Intl.DateTimeFormat(malaysiaLocale(),{timeZone:malaysiaTimeZone,day:'numeric'}),monthYearFmt=new Intl.DateTimeFormat(malaysiaLocale(),{timeZone:malaysiaTimeZone,month:'long',year:'numeric'}),fullFmt=new Intl.DateTimeFormat(malaysiaLocale(),{timeZone:malaysiaTimeZone,day:'numeric',month:'long',year:'numeric'});const startMonthYear=monthYearFmt.format(start),endMonthYear=monthYearFmt.format(end);return startMonthYear===endMonthYear?`${dayFmt.format(start)}–${dayFmt.format(end)} ${endMonthYear}`:`${fullFmt.format(start)} – ${fullFmt.format(end)}`}
-function refreshSeedDemoDates(){const todayKey=malaysiaDateKey(),[year,month,day]=todayKey.split('-').map(Number),tomorrow=new Date(Date.UTC(year,month-1,day+1,12)),tomorrowKey=`${tomorrow.getUTCFullYear()}-${String(tomorrow.getUTCMonth()+1).padStart(2,'0')}-${String(tomorrow.getUTCDate()).padStart(2,'0')}`,todayLabel=formatMalaysiaDate(malaysiaDateFromKey(todayKey)),tomorrowLabel=formatMalaysiaDate(malaysiaDateFromKey(tomorrowKey));state.parcels.forEach(parcel=>{parcel.date=parcel.status==='scheduled'?tomorrowLabel:todayLabel})}
-function esc(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function initials(s){return (s||'U').split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}
-function avatarMarkup(size=''){return `<div class="avatar ${size}">${state.user.photo?`<img src="${esc(state.user.photo)}" alt="Gambar profil ${esc(state.user.name)}" />`:initials(state.user.name)}</div>`}
-function saveProfile(){state.profiles[state.role]={...state.user};try{localStorage.setItem('eparcel.profiles',JSON.stringify(state.profiles));if(state.googleSubject){const saved=JSON.parse(localStorage.getItem('eparcel.googleProfiles')||'{}');saved[state.googleSubject]={...state.user};localStorage.setItem('eparcel.googleProfiles',JSON.stringify(saved))}}catch{toast('Profil dikemas kini untuk sesi ini, tetapi browser tak dapat menyimpannya.') }}
-function profileIsComplete(role,user){const common=!!(user.name&&user.email&&user.phone&&user.gender);return role==='student'?common&&!!(user.matric&&user.college&&user.block):role==='admin'?common&&!!(user.accountId&&user.adminType):true}
-function syncStudentDemoData(matric,name){state.parcels.forEach(parcel=>{if(parcel.matric==='GS61234'&&parcel.recipient==='Aisyah Rahman'){parcel.matric=matric;parcel.recipient=name}})}
-function setRole(role){state.role=role;state.user={...state.profiles[role]};state.page='home'}
-function setTheme(theme){state.theme=theme;document.documentElement.dataset.theme=theme;try{localStorage.setItem('eparcel.theme',theme)}catch{}}
-function statusPill(p){const [label,color]=statusMap[p.status]||['Baharu','gray'];return `<span class="pill ${color}">● ${label}</span>`}
-function render(){if(state.view==='login')return renderLogin();renderApp()}
-function renderLogin(){const roleNames={student:'Student',admin:'MPK',courier:'Courier'},requirements={student:'Student perlu guna akaun Google pelajar UPM (@student.upm.edu.my).',admin:'MPK perlu guna akaun Google staf UPM (@upm.edu.my).',courier:'Courier perlu guna akaun Gmail (@gmail.com).'};state.signup=false;
-app.innerHTML=`<main class="login-page"><section class="login-art"><div class="brand"><div class="brand-mark">${icon('box')}</div><div class="brand-copy"><div class="brand-name">e-<span>Parcel</span></div><div class="campus" style="color:#d3e2ff">Parcel kolej, lebih teratur</div></div></div><div class="hero-copy"><h1>Parcel sampai.<br/>Urus dengan mudah.</h1><p>Semak parcel, pilih masa pengambilan dan teruskan hari anda. Semua urusan parcel kolej di satu tempat.</p></div><div class="hero-feature"><i>✦</i> Dibina untuk komuniti kolej UPM</div></section><section class="login-panel"><div class="login-card"><div class="eyebrow">SELAMAT DATANG KE E-PARCEL</div><h2>Log masuk</h2><p>Pilih bahagian demo, kemudian daftar atau log masuk dengan Google.</p><div class="role-tabs">${Object.entries(roleNames).map(([key,label])=>`<button class="role-tab ${state.role===key?'active':''}" data-action="role" data-role="${key}">${label}</button>`).join('')}</div><p class="login-hint">${requirements[state.role]}</p><div id="google-button-slot" class="google-button-slot"></div><div id="google-login-message" class="login-foot" role="status">Data dashboard demo akan digunakan selepas log masuk.</div></div></section></main>`;
-initGoogleSignIn();applyLanguage(app)}
-function initGoogleSignIn(attempt=0){const slot=document.querySelector('#google-button-slot');if(!slot)return;if(!window.google?.accounts?.id){if(attempt<30)setTimeout(()=>initGoogleSignIn(attempt+1),200);else slot.textContent='Google Sign-In tidak dapat dimuatkan. Buka laman melalui Live Server dan semak sambungan internet.';return}if(!authConfig.googleClientId){slot.textContent='Google Client ID belum dikonfigurasi.';return}if(!googleIdentityInitialized){window.google.accounts.id.initialize({client_id:authConfig.googleClientId,callback:handleCredentialResponse,auto_select:false});googleIdentityInitialized=true}slot.replaceChildren();window.google.accounts.id.renderButton(slot,{type:'standard',theme:'outline',size:'large',text:'signin_with',shape:'rectangular',width:320,logo_alignment:'left'})}
-function decodeGoogleCredential(token){const part=token.split('.')[1];if(!part)throw new Error('Token Google tidak sah.');const base64=part.replace(/-/g,'+').replace(/_/g,'/'),binary=atob(base64),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));return JSON.parse(new TextDecoder().decode(bytes))}
-function handleCredentialResponse(response){try{const claims=decodeGoogleCredential(response.credential),googleEmail=String(claims.email||''),email=googleEmail.toLowerCase(),domain=email.split('@')[1],validDomain=state.role==='student'?domain==='student.upm.edu.my':state.role==='admin'?domain==='upm.edu.my':domain==='gmail.com',validEmail=claims.email_verified===true&&validDomain;if(!validEmail){toast(state.role==='student'?'Student perlu log masuk dengan akaun Google UPM berakhir @student.upm.edu.my.':state.role==='admin'?'MPK perlu log masuk dengan akaun Google UPM berakhir @upm.edu.my.':'Courier perlu log masuk dengan akaun Gmail (@gmail.com).');window.google?.accounts?.id?.disableAutoSelect();return}state.googleSubject=claims.sub||'';const matric=state.role==='student'?googleEmail.split('@')[0].toUpperCase():'';let savedProfiles={};try{savedProfiles=JSON.parse(localStorage.getItem('eparcel.googleProfiles')||'{}')}catch{}const isNewAccount=!savedProfiles[state.googleSubject];state.googleAccountNew=isNewAccount;const blankProfile=state.role==='student'?{...state.profiles.student,name:claims.name||'',email:googleEmail,photo:claims.picture||'',matric,accountId:matric,phone:'',gender:'',college:'',block:''}:state.role==='admin'?{...state.profiles.admin,name:claims.name||'',email:googleEmail,photo:claims.picture||'',phone:'',gender:'',accountId:'',adminType:'MPK'}:{...state.profiles.courier,name:claims.name||state.profiles.courier.name,email:googleEmail,photo:claims.picture||state.profiles.courier.photo};state.user={...blankProfile,...(savedProfiles[state.googleSubject]||{}),name:claims.name||blankProfile.name,email:googleEmail,photo:claims.picture||blankProfile.photo};if(state.role==='student'){state.user.matric=matric;state.user.accountId=matric;syncStudentDemoData(matric,state.user.name)}state.profileSetupRequired=['student','admin'].includes(state.role)&&!profileIsComplete(state.role,state.user);state.view='app';state.page='home';state.authenticated=true;state.demoOpen=false;state.notificationOpen=false;state.settingsOpen=false;render();if(state.profileSetupRequired)profileEditModal(true);else if(isNewAccount){saveProfile();state.googleAccountNew=false;toast('Akaun e-Parcel demo berjaya didaftarkan.')}else toast('Selamat kembali ke e-Parcel.')}catch(error){console.error(error);toast('Maklumat akaun Google tak dapat dibaca. Cuba log masuk sekali lagi.')}}
-function signupFields(){if(state.role==='student')return `<div class="form-grid"><div class="field full"><label>Nama penuh</label><input name="name" placeholder="Seperti dalam rekod UPM" required /></div><div class="field"><label>Email pelajar</label><input name="email" type="email" placeholder="nama@upm.edu.my" required /></div><div class="field"><label>No. telefon</label><input name="phone" placeholder="01X-XXXXXXX" required /></div><div class="field"><label>No. matrik</label><input name="matric" placeholder="Contoh: GS61234" required /></div><div class="field"><label>Jantina</label><select name="gender" required><option value="">Pilih</option><option>Lelaki</option><option>Perempuan</option></select></div><div class="field"><label>Kolej</label><select name="college" id="college-select"><option value="">Pilih kolej</option><option>KOSASS</option><option>Others</option></select></div><div class="field hidden" id="other-college-wrap"><label>Nama kolej</label><input name="otherCollege" placeholder="Nama kolej anda" /></div><div class="field hidden" id="block-wrap"><label>Blok KOSASS</label><select name="block"><option value="">Pilih blok</option></select></div></div>`;
-if(state.role==='admin')return `<div class="form-grid"><div class="field"><label>Jenis admin</label><select name="adminType" id="admin-type"><option>MPK</option><option>Staff</option></select></div><div class="field"><label>Nama penuh</label><input name="name" required /></div><div class="field" id="admin-email-wrap"><label>Email pelajar</label><input name="email" type="email" placeholder="@upm.edu.my" /></div><div class="field" id="admin-id-wrap"><label>No. matrik</label><input name="matric" /></div><div class="field"><label>No. telefon</label><input name="phone" required /></div><div class="field"><label>Jantina</label><select name="gender"><option value="">Pilih</option><option>Lelaki</option><option>Perempuan</option></select></div><div class="field full"><label>Kod jemputan</label><input name="invite" placeholder="Diperlukan untuk pendaftaran admin" required /></div></div>`;
-return `<div class="form-grid"><div class="field full"><label>Syarikat courier</label><input name="company" placeholder="Contoh: J&T Express" required /></div><div class="field"><label>Courier ID</label><input name="courierId" required /></div><div class="field"><label>No. telefon</label><input name="phone" required /></div><div class="field"><label>Jantina</label><select name="gender"><option value="">Pilih</option><option>Lelaki</option><option>Perempuan</option></select></div></div>`}
-function navItems(){const sets={student:[['home','Laman Utama'],['parcels','Parcel Saya'],['pickup','Pengambilan'],['profile','Profil']],admin:[['home','Dashboard'],['approvals','Kelulusan'],['schedule','Jadual Ambil'],['counter','Kaunter'],['transactions','Transaksi'],['profile','Profil']],courier:[['home','Dashboard'],['intake','Daftar Parcel'],['parcels','Rekod Parcel'],['profile','Profil']]};return sets[state.role]}
-function roleNotifications(){if(state.role==='student'){const mine=state.parcels.filter(p=>p.matric===state.user.matric&&['ready','scheduled','awaiting_payment'].includes(p.status));return mine.map(p=>({title:p.status==='ready'?'Parcel sedia diambil':p.status==='scheduled'?'Pengambilan dijadualkan':'Bukti diterima · tunggu kaunter',text:`${p.courier} · ${p.tracking} · ${p.date}`}))}if(state.role==='admin'){const pending=state.parcels.filter(p=>p.status==='pending'),counter=state.parcels.filter(p=>p.status==='awaiting_payment'),items=[...pending.map(p=>({title:'Parcel baharu menunggu kelulusan',text:`${p.courier} · ${p.tracking} · ${p.recipient}`})),...counter.map(p=>({title:'Student menunggu bayaran di kaunter',text:`${p.tracking} · ${p.recipient}`}))];return items.length?items:[{title:'Tiada tindakan tertunggak',text:'Tiada parcel menunggu kelulusan atau bayaran.'}]}const sent=state.parcels.filter(p=>p.addedBy==='courier');return sent.length?sent.slice(0,4).map(p=>({title:p.status==='pending'?'Menunggu MPK approve':p.status==='ready'?'Parcel diluluskan':'Status parcel dikemas kini',text:`${p.tracking} · ${p.recipient}`})):[{title:'Belum ada aktiviti parcel',text:'Parcel yang anda daftar akan muncul di sini.'}]}function notificationPanel(){return `<section class="notification-popover"><div class="popover-heading"><div><strong>Notifikasi</strong><small>${state.notifications?'Notifikasi dihidupkan':'Notifikasi dimatikan'}</small></div><button class="quiet small-btn" data-action="notification-toggle">${state.notifications?'Matikan':'Hidupkan'}</button></div>${roleNotifications().map(n=>`<article class="notification-item"><b>${esc(n.title)}</b><span>${esc(n.text)}</span></article>`).join('')}</section>`}
-function settingsPanel(){return `<section class="settings-popover"><div class="popover-heading"><div><strong>Tetapan pantas</strong><small>Tema dan notifikasi</small></div><button class="close" data-action="settings-close">×</button></div><div class="setting-row"><div><b>Tema</b><small>Pilih paparan e-Parcel</small></div><div class="theme-options"><button class="theme-choice ${state.theme==='light'?'selected':''}" data-action="theme-set" data-theme="light">☀ Cerah</button><button class="theme-choice ${state.theme==='dark'?'selected':''}" data-action="theme-set" data-theme="dark">☾ Gelap</button></div></div><div class="setting-row"><div><b>Notifikasi</b><small>Makluman parcel dan aktiviti</small></div><button class="switch ${state.notifications?'on':''}" role="switch" aria-checked="${state.notifications}" data-action="notification-toggle"><span></span></button></div><div class="setting-row"><div><b>Bahasa / Language</b><small>Pilih bahasa paparan</small></div><button class="theme-choice" data-action="language-toggle">${state.language==='ms'?'Bahasa Melayu':'English'}</button></div></section>`}
-const faqs={student:[['Macam mana nak semak parcel?','Buka Parcel Saya. Kad status akan tunjuk parcel yang sedia, dijadualkan atau sudah diserahkan.'],['Macam mana nak jadualkan pengambilan?','Tekan Jadualkan Pengambilan, pilih parcel dan tarikh. MPK akan nampak senarai untuk disediakan.'],['Bila dan macam mana saya bayar?','Bayaran dibuat masa serahan di kaunter. Pilih tunai, QR atau pindahan bank dan admin rekodkan bayaran.'],['Apa bukti serahan yang diperlukan?','Ambil gambar parcel atau label. Sistem akan cuba padankan dengan parcel dalam akaun anda.']],admin:[['Macam mana nak approve parcel?','Buka Kelulusan, semak nama, nombor matrik dan tracking daripada label, kemudian tekan Approve.'],['Di mana senarai pengambilan?','Buka Jadual Ambil atau klik kad “Dijadualkan untuk ambil” di dashboard.'],['Apa perlu dibuat jika AI salah baca?','Semak maklumat parcel dengan label asal sebelum approve. Betulkan butiran dahulu dalam sistem sebenar.'],['Macam mana rekod bayaran?','Semasa serahan, pilih kaedah bayaran dan rekod jumlah. Rekod transaksi patut disimpan bersama rekod parcel.']],courier:[['Macam mana nak scan barcode?','Buka Daftar Parcel dan tekan Scan. Jika scanner tak tersedia, masukkan tracking number secara manual.'],['AI tak dapat baca label?','Ambil gambar yang terang dan jelas. Semak cadangan AI; jika masih salah, betulkan penerima dan nombor matrik secara manual.'],['Macam mana hantar parcel untuk approve?','Lengkapkan tracking dan gambar label, semak maklumat penerima, kemudian tekan Hantar untuk MPK approve.'],['Kenapa tracking number ditolak?','Sistem mengesan nombor tracking yang sama telah direkod. Semak rekod parcel sebelum hantar semula.']]};
-function chatWidget(){const questions=faqs[state.role],messages=state.chatMessages.length?state.chatMessages:[{from:'ai',text:`Hai ${esc(state.user.name.split(' ')[0])}! Saya boleh bantu soalan lazim ${state.role==='student'?'student':state.role==='admin'?'MPK':'courier'}. Pilih topik atau taip soalan.`}];const panel=state.chatOpen?`<section class="chat-panel" aria-label="Bantuan AI"><header><div class="chat-avatar">✦</div><div><strong>Bantuan e-Parcel</strong><small>Soalan lazim · ${state.role==='student'?'Student':state.role==='admin'?'MPK':'Courier'}</small></div><button class="close" data-action="chat-close">×</button></header><div class="chat-messages" id="chat-messages">${messages.map(m=>`<div class="chat-bubble ${m.from==='user'?'user-message':'ai-message'}">${esc(m.text)}</div>`).join('')}</div><div class="faq-chips">${questions.map(([q])=>`<button class="faq-chip" data-action="ask-faq" data-question="${esc(q)}">${esc(q)}</button>`).join('')}</div><form id="chat-form"><input name="question" placeholder="Taip soalan anda…" autocomplete="off" required /><button class="primary small-btn" aria-label="Hantar soalan">➤</button></form><p class="chat-note">Jawapan FAQ demo · tidak menggantikan bantuan MPK</p></section>`:'';return `${panel}<button class="chat-fab" data-action="chat-toggle" aria-label="Buka bantuan AI">✦<span>Bantuan</span></button>`}function answerChat(question){const q=question.toLowerCase(),items=faqs[state.role];let hit=items.find(([title])=>title.toLowerCase().split(/[ ?]/).some(w=>w.length>4&&q.includes(w)));if(!hit&&/bayar|payment|qr|cash|tunai/.test(q))hit=items.find(x=>x[0].toLowerCase().includes('bayar'));if(!hit&&/parcel|tracking|track/.test(q))hit=items.find(x=>x[0].toLowerCase().includes(state.role==='student'?'semak':'scan'))||items[0];return hit?.[1]||`Saya belum jumpa jawapan tepat. Cuba pilih salah satu topik FAQ di bawah atau hubungi ${state.role==='admin'?'penyelaras kolej':'MPK'} untuk bantuan.`}
-function demoPanel(){const roles=[['student','Student'],['admin','MPK Admin'],['courier','Courier']];return `<section class="demo-popover"><div class="popover-heading"><div><strong>Demo</strong><small>Pilih bahagian untuk pratonton</small></div><button class="close" data-action="demo-menu-close" aria-label="Tutup">×</button></div>${roles.map(([role,label])=>`<button class="demo-role ${state.role===role?'selected':''}" data-action="demo-role" data-role="${role}"><span>${label}</span><small>${state.role===role?'Sedang dipaparkan':'Buka dashboard demo'}</small></button>`).join('')}</section>`}
-function renderWidgets(){if(state.notificationOpen)app.insertAdjacentHTML('beforeend',notificationPanel());if(state.settingsOpen)app.insertAdjacentHTML('beforeend',settingsPanel());if(state.demoOpen)app.insertAdjacentHTML('beforeend',demoPanel());app.insertAdjacentHTML('beforeend',chatWidget())}
-function renderApp(){const roleLabel={student:'Student',admin:'Admin MPK',courier:'Courier'}[state.role];const pageLabels={home:'Laman Utama',parcels:'Parcel',pickup:'Pengambilan',profile:'Profil',approvals:'Kelulusan parcel',schedule:'Jadual pengambilan',counter:'Kaunter serahan',transactions:'Transaksi & penyata',intake:'Daftar parcel'};const pending=state.parcels.filter(p=>p.status==='pending').length;
-app.innerHTML=`<div class="app-shell"><aside class="sidebar"><div class="brand"><div class="brand-mark">${icon('box')}</div><div class="brand-copy"><div class="brand-name">e-<span>Parcel</span></div><div class="campus">Kolej UPM · Prototype</div></div></div><div class="nav-label">Menu utama</div><nav class="nav-list">${navItems().map(([key,label])=>`<button class="nav-item ${state.page===key?'active':''}" data-action="nav" data-page="${key}"><span class="nav-icon">${icon(key==='pickup'||key==='schedule'?'calendar':key==='intake'?'scan':key==='approvals'?'check':key==='counter'?'counter':key==='transactions'?'transactions':key==='parcels'?'box':key==='profile'?'users':'home')}</span><span>${label}</span>${key==='approvals'&&pending?`<b class="nav-count">${pending}</b>`:''}</button>`).join('')}</nav><div class="sidebar-bottom"><b>Parcel lebih teratur</b><br/>Semua status dan jadual pengambilan anda dalam satu tempat.</div><button class="language-toggle" data-action="language-toggle"><span class="language-icon">🌐</span><span>${state.language==="ms"?"Bahasa Melayu":"English"}</span></button><div class="side-user">${avatarMarkup()}<div><strong>${esc(state.user.name)}</strong><small>${roleLabel}</small></div></div></aside><section class="main"><header class="topbar"><div class="top-left"><span class="crumb">e-Parcel　/　${pageLabels[state.page]||'Laman Utama'}</span></div><div class="top-actions"><button class="demo-switch-btn" data-action="demo-menu" aria-expanded="${state.demoOpen}">Demo</button><button class="icon-btn" title="Notifikasi" data-action="notifications">♧<i class="notif-dot"></i></button><button class="icon-btn" title="Tema dan tetapan" data-action="settings">⚙</button>${avatarMarkup()}</div></header><main class="content">${renderPage()}</main></section></div>`;renderWidgets();applyLanguage(app)}
-function renderPage(){if(state.page==='home')return state.role==='student'?studentHome():state.role==='admin'?adminHome():courierHome();if(state.page==='parcels')return parcelPage();if(state.page==='pickup')return pickupPage();if(state.page==='approvals')return approvalPage();if(state.page==='schedule')return schedulePage();if(state.page==='counter')return counterPage();if(state.page==='transactions')return transactionsPage();if(state.page==='intake')return intakePage();if(state.page==='profile')return profilePage();return studentHome()}
-function welcome(title,sub,button=''){return `<div class="welcome-row"><div><div class="eyebrow" id="malaysia-clock">${malaysiaClockText()}</div><h1>${title}</h1><p class="subtext">${sub}</p></div>${button}</div>`}
-function stat(iconName,n,label,target='',filter='all'){const content=`<div class="stat-icon">${icon(iconName)}</div><div class="stat-copy"><strong>${n}</strong><span>${label}</span></div>`;return `<article class="stat-card">${content}</article>`}
-function parcelRow(p,action=''){return `<div class="parcel-row"><div class="parcel-symbol">📦</div><div class="parcel-info"><strong>${esc(p.courier)} <span style="color:#9aa6b5;font-weight:500">· ${esc(p.tracking)}</span></strong><small>${esc(p.item)}　·　${esc(p.date)}</small></div><div class="parcel-actions">${statusPill(p)}<button class="quiet small-btn" data-action="details" data-id="${p.id}">Butiran</button>${action?`<button class="secondary small-btn row-action" data-action="${action}" data-id="${p.id}">${action==='book'?'Pilih tarikh':action==='proof'?'Serah parcel':'Lihat'}</button>`:''}</div></div>`}
-function greetingName(name){const fullName=String(name||'').trim();return fullName.split(/\s+(?:bin|binti)\s+/i)[0].trim()||fullName}
-function studentHome(){const mine=state.parcels.filter(p=>p.matric===state.user.matric);const ready=mine.filter(p=>p.status==='ready').length,scheduled=mine.filter(p=>p.status==='scheduled').length;return `${welcome(`Hai, ${esc(greetingName(state.user.name))} 👋`,'Ada parcel untuk anda? Semak status dan rancang masa pengambilan.',`<button class="primary" data-action="nav" data-page="parcels">${icon('search')} Semak parcel</button>`)}<section class="grid stats">${stat('box',mine.filter(p=>['ready','scheduled','awaiting_payment'].includes(p.status)).length,'Jumlah parcel aktif','pickup')}${stat('clock',ready,'Sedia diambil','parcels','ready')}${stat('calendar',scheduled,'Dijadualkan','parcels','scheduled')}</section><div class="section-heading"><h2>Apa yang anda nak buat?</h2></div><section class="grid quick-grid"><button class="action-card" data-action="nav" data-page="parcels"><span class="action-icon">⌕</span><span><strong>Semak parcel</strong><small>Lihat parcel yang menunggu anda</small></span></button><button class="action-card" data-action="book"><span class="action-icon">▦</span><span><strong>Jadualkan pengambilan</strong><small>Pilih hari supaya parcel disediakan</small></span></button><button class="action-card" data-action="nav" data-page="pickup"><span class="action-icon">✓</span><span><strong>Sahkan serahan</strong><small>Hantar gambar parcel; MPK rekod bayaran di kaunter</small></span></button></section><section class="grid two-col"><div class="panel"><div class="panel-head"><h2>Parcel terkini</h2><button class="link-btn" data-action="nav" data-page="parcels">Lihat semua →</button></div><div class="parcel-list">${mine.slice(0,3).map(p=>parcelRow(p)).join('')}</div></div><aside class="pickup-card"><span class="pill" style="background:#ffffff22;color:#fff">PENGAMBILAN</span><h3>Kurangkan masa menunggu</h3><p>Pilih tarikh lebih awal. MPK akan sediakan parcel anda sebelum tiba.</p><button class="secondary" data-action="book">Jadualkan sekarang <span>→</span></button></aside></section><p class="footer-note">Prototype demo · status dan AI ialah simulasi, belum disambungkan ke backend.</p>`}
-function adminHome(){const pending=state.parcels.filter(p=>p.status==='pending'),scheduled=state.parcels.filter(p=>p.status==='scheduled'),atCounter=state.parcels.filter(p=>p.status==='awaiting_payment');return `${welcome('Dashboard MPK','Semak parcel, urus serahan di kaunter dan semak kutipan kolej.') }<section class="grid stats">${stat('clock',pending.length,'Menunggu kelulusan','approvals')}${stat('calendar',scheduled.length,'Dijadualkan untuk ambil','schedule')}${stat('box',state.parcels.length,'Jumlah parcel direkod','parcels')}</section><section class="grid quick-grid"><button class="action-card" data-action="nav" data-page="counter"><span class="action-icon">▣</span><span><strong>Kaunter serahan</strong><small>${atCounter.length} student menunggu bayaran dan serahan</small></span></button><button class="action-card" data-action="nav" data-page="transactions"><span class="action-icon">↗</span><span><strong>Transaksi & penyata</strong><small>Semak kutipan mengikut kaedah dan tempoh</small></span></button><button class="action-card" data-action="nav" data-page="schedule"><span class="action-icon">▦</span><span><strong>Jadual pengambilan</strong><small>Sediakan parcel ikut tarikh student</small></span></button></section><section class="grid two-col"><div class="panel"><div class="panel-head"><h2>Parcel menunggu kelulusan</h2><button class="link-btn" data-action="nav" data-page="approvals">Semua →</button></div><div class="table-like">${pending.length?pending.map(p=>reviewCard(p)).join(''):`<div class="empty">Tiada parcel menunggu kelulusan 🎉</div>`}</div></div><div><div class="banner" style="margin-bottom:13px"><span>🔔</span><div><strong>Rekod bayaran di kaunter</strong>Pilih tunai, QR atau pindahan bank ketika parcel diserahkan. Sistem akan susun rekod mengikut kaedah.</div></div><div class="panel"><div class="panel-head"><h2>Pengambilan seterusnya</h2><button class="link-btn" data-action="nav" data-page="schedule">Lihat jadual →</button></div>${scheduled.length?scheduled.slice(0,4).map(p=>`<div class="notice-card"><strong>${esc(p.recipient)} · ${esc(p.matric)}</strong><p>${esc(p.courier)} · ${esc(p.tracking)} · ${esc(p.date)}</p></div>`).join(''):`<div class="empty">Belum ada pengambilan dijadualkan.</div>`}</div></div></section>`}function courierHome(){const own=state.parcels.filter(p=>p.addedBy==='courier').length;return `${welcome('Hai, courier 👋','Daftarkan parcel dengan imbas barcode dan gambar label.',`<button class="primary" data-action="nav" data-page="intake">${icon('scan')} Daftar parcel</button>`)}<section class="grid stats">${stat('box',own,'Parcel dihantar hari ini','parcels','mine')}${stat('clock',state.parcels.filter(p=>p.status==='pending').length,'Menunggu MPK approve','parcels','pending')}${stat('check',state.parcels.filter(p=>p.status==='ready').length,'Telah diluluskan','parcels','ready')}</section><section class="grid quick-grid"><button class="action-card" data-action="nav" data-page="intake"><span class="action-icon">▧</span><span><strong>Scan barcode</strong><small>Masukkan tracking number secara automatik</small></span></button><button class="action-card" data-action="start-label-photo"><span class="action-icon">◎</span><span><strong>Gambar label parcel</strong><small>AI demo cuba baca maklumat penerima</small></span></button><div class="banner"><span>✦</span><div><strong>AI bantu isi maklumat</strong>Courier semak hasil bacaan sebelum hantar untuk kelulusan MPK.</div></div></section><div class="panel"><div class="panel-head"><h2>Aktiviti terkini</h2><button class="link-btn" data-action="nav" data-page="parcels">Lihat semua →</button></div><div class="parcel-list">${state.parcels.slice(0,4).map(p=>parcelRow(p)).join('')}</div></div>`}
-function filteredParcels(){return state.parcels.filter(p=>{if(state.role==='student'&&p.matric!==state.user.matric)return false;if(state.parcelFilter==='mine')return state.role==='courier'&&p.addedBy==='courier';return state.parcelFilter==='all'||p.status===state.parcelFilter})}
-function parcelPage(){const rows=filteredParcels().filter(p=>`${p.tracking} ${p.courier} ${p.recipient} ${p.matric}`.toLowerCase().includes(state.parcelSearch.toLowerCase()));return `${welcome(state.role==='student'?'Parcel saya':'Semua parcel',state.role==='student'?'Semua parcel berdaftar untuk akaun anda.':'Cari dan semak rekod parcel yang masuk.') }<div class="toolbar"><label class="search">⌕ <input id="parcel-search" value="${esc(state.parcelSearch)}" placeholder="Cari tracking, courier atau nama" /></label><select class="filter-select" id="parcel-filter"><option value="all" ${state.parcelFilter==='all'?'selected':''}>Semua status</option><option value="ready" ${state.parcelFilter==='ready'?'selected':''}>Sedia diambil</option><option value="scheduled" ${state.parcelFilter==='scheduled'?'selected':''}>Dijadualkan</option><option value="pending" ${state.parcelFilter==='pending'?'selected':''}>Menunggu MPK</option><option value="awaiting_payment" ${state.parcelFilter==='awaiting_payment'?'selected':''}>Menunggu bayaran</option><option value="collected" ${state.parcelFilter==='collected'?'selected':''}>Selesai</option>${state.role==='courier'?`<option value="mine" ${state.parcelFilter==='mine'?'selected':''}>Parcel saya</option>`:''}</select>${state.role==='courier'?`<button class="primary" data-action="nav" data-page="intake">+ Daftar</button>`:''}</div><div class="panel"><div class="parcel-list" id="parcel-results">${rows.length?rows.map(p=>parcelRow(p,state.role==='student'&&p.status==='ready'?'book':'')).join(''):`<div class="empty">Tiada parcel ditemui.</div>`}</div></div>`}
-function pickupPage(){let my=state.parcels.filter(p=>p.matric===state.user.matric&&['ready','scheduled','awaiting_payment'].includes(p.status));return `${welcome('Pengambilan parcel','Pilih parcel, hantar gambar bukti, kemudian buat bayaran kepada MPK di kaunter.',`<button class="primary" data-action="book">${icon('calendar')} Jadualkan</button>`)}<section class="grid two-col"><div class="panel"><div class="panel-head"><h2>Parcel anda untuk diambil</h2></div><div class="parcel-list">${my.length?my.map(p=>parcelRow(p,p.status==='ready'?'book':p.status==='scheduled'?'proof':'')).join(''):`<div class="empty">Tiada parcel untuk diambil sekarang.</div>`}</div></div><div><div class="banner" style="margin-bottom:14px"><span>📅</span><div><strong>Tip: jadualkan lebih awal</strong>MPK boleh sediakan parcel anda mengikut tarikh yang dipilih.</div></div><div class="banner"><span>💳</span><div><strong>Bayaran semasa serahan</strong>MPK pilih tunai, QR atau pindahan bank dan rekod transaksi di kaunter.</div></div></div></section>`}
-function reviewCard(p){return `<div class="review-card"><div><h3>${esc(p.courier)} · ${esc(p.tracking)}</h3><p>Penerima: ${esc(p.recipient)} (${esc(p.matric)}) · ${esc(p.item)}</p><span class="pill gray">AI telah ekstrak · semak maklumat</span></div><div class="review-actions"><button class="quiet small-btn" data-action="details" data-id="${p.id}">Butiran</button><button class="primary small-btn" data-action="approve" data-id="${p.id}">✓ Approve</button></div></div>`}
-function approvalPage(){let pending=state.parcels.filter(p=>p.status==='pending');return `${welcome('Kelulusan parcel','Semak hasil ekstrak AI, kemudian approve parcel yang betul.') }<div class="banner" style="margin-bottom:16px"><span>✦</span><div><strong>Semakan manusia diperlukan</strong>AI hanya cadangkan butiran daripada barcode dan gambar label. Pastikan nama dan nombor matrik tepat sebelum approve.</div></div><div class="panel"><div class="panel-head"><h2>${pending.length} parcel menunggu</h2></div><div class="table-like">${pending.length?pending.map(p=>reviewCard(p)).join(''):`<div class="empty">Semua parcel sudah disemak 🎉</div>`}</div></div>`}
-function schedulePage(){const rows=state.parcels.filter(p=>p.status==='scheduled');return `${welcome('Jadual pengambilan','Senarai parcel yang perlu disediakan mengikut tarikh pilihan student.') }<div class="toolbar"><span class="pickup-date">▦　${malaysiaWeekRange()}</span><select class="filter-select"><option>Semua kolej</option><option>KOSASS</option></select></div><div class="panel"><div class="parcel-list">${rows.length?rows.map(p=>`<div class="parcel-row"><div class="parcel-symbol">📦</div><div class="parcel-info"><strong>${esc(p.recipient)} · ${esc(p.matric)}</strong><small>${esc(p.courier)} · ${esc(p.tracking)} · ${esc(p.item)}</small></div><div class="row-actions"><span class="pickup-date">${esc(p.date)}</span><button class="quiet small-btn" data-action="details" data-id="${p.id}">Butiran</button></div></div>`).join(''):`<div class="empty">Tiada pengambilan dijadualkan.</div>`}</div></div>`}
-function counterPage(){const waiting=state.parcels.filter(p=>p.status==='awaiting_payment');return `${welcome('Kaunter serahan','Padankan bukti gambar, kutip bayaran dan sahkan parcel diserahkan.') }<div class="banner" style="margin-bottom:16px"><span>💳</span><div><strong>${waiting.length} serahan menunggu</strong>MPK pilih kaedah bayaran dan rekod transaksi apabila bayaran diterima.</div></div><div class="panel"><div class="parcel-list">${waiting.length?waiting.map(p=>`<div class="counter-row">${parcelRow(p)}<button class="primary small-btn" data-action="counter-pay" data-id="${p.id}">Proses bayaran →</button></div>`).join(''):`<div class="empty">Tiada student menunggu di kaunter sekarang.</div>`}</div></div>`}
-function dateRange(period){const now=new Date(),key=malaysiaDateKey(now),[year,month,day]=key.split('-').map(Number),startDate=new Date(Date.UTC(year,month-1,day,12));if(period==='weekly'){const offset=(startDate.getUTCDay()+6)%7;startDate.setUTCDate(startDate.getUTCDate()-offset)}else if(period==='monthly')startDate.setUTCDate(1);const startKey=`${startDate.getUTCFullYear()}-${String(startDate.getUTCMonth()+1).padStart(2,'0')}-${String(startDate.getUTCDate()).padStart(2,'0')}`;return {start:new Date(`${startKey}T00:00:00+08:00`),end:now}}
-function filteredTransactions(){const {start,end}=dateRange(state.statementPeriod);return state.transactions.filter(tx=>{const date=new Date(tx.createdAt);return date>=start&&date<=end}).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))}
-function money(value){return new Intl.NumberFormat('ms-MY',{style:'currency',currency:'MYR'}).format(value||0)}
-function financeStat(iconName,value,label,category){
- const active=state.transactionCategory===category;
- return "<button type='button' class='stat-card stat-link finance-stat "+(active?'selected':'')+"' data-action='transaction-summary' data-category='"+category+"' aria-pressed='"+active+"' aria-label='"+esc(label)+', '+esc(value)+'. Tekan untuk lihat rekod transaksi' + "'" + ">" + "<div class='stat-icon'>"+icon(iconName)+"</div><div class='stat-copy'><strong>"+esc(value)+"</strong><span>"+esc(label)+"</span><small class='finance-stat-hint'>Tekan untuk lihat transaksi</small></div><span class='finance-stat-arrow' aria-hidden='true'>↗</span></button>";
+
+// browser notifications for new in-app notifications
+const Notifier = {
+  seen: new Set(), primed: false,
+  prime(v) { (v.notifications || []).forEach((n) => this.seen.add(n.id)); this.primed = true; },
+  check(v) {
+    if (!v || !v.me) return;
+    if (!this.primed) return this.prime(v);
+    (v.notifications || []).forEach((n) => {
+      if (this.seen.has(n.id)) return; this.seen.add(n.id);
+      if (prefs.push && 'Notification' in window && Notification.permission === 'granted') { try { new Notification(I18N.tr(n.title), { body: I18N.tr(n.body), tag: n.id }); } catch {} }
+    });
+  }
+};
+
+// ---------------------------------------------------------------- UI state
+const ui = { authView: 'login', authRole: 'student', signupRole: null, googleCredential: '', googleIdentity: null, college: '', parcelTab: 'active', search: '', reg: null, counter: { q: '', sel: new Set(), method: 'Tunai', ref: '' }, period: 'today', busy: false };
+const freshReg = () => ({ photo: null, result: null, reading: false, step: '', size: 'kecil', courier: (Store.v.me && Store.v.me.company) || '', done: null });
+const route = () => (location.hash.replace(/^#\/?/, '') || 'home').split('/');
+const go = (r) => { if (location.hash !== '#/' + r) location.hash = '#/' + r; else render(); };
+window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
+
+const NAV = {
+  student: [['home', 'Utama', 'home'], ['parcels', 'Parcel saya', 'box'], ['help', 'Bantuan', 'help'], ['profile', 'Profil', 'user']],
+  courier: [['home', 'Utama', 'home'], ['register', 'Daftar parcel', 'camera'], ['history', 'Rekod', 'list'], ['help', 'Bantuan', 'help'], ['profile', 'Profil', 'user']],
+  admin: [['home', 'Utama', 'home'], ['verify', 'Semak parcel', 'checkc'], ['unknown', 'Tak dikenali', 'alert'], ['counter', 'Kaunter', 'wallet'], ['schedule', 'Jadual ambil', 'cal'], ['parcels', 'Semua parcel', 'box'], ['reports', 'Laporan', 'chart'], ['help', 'Bantuan', 'help'], ['profile', 'Profil', 'user']]
+};
+const TABS = {
+  student: [['home', 'Utama', 'home'], ['parcels', 'Parcel', 'box'], ['help', 'Bantuan', 'help'], ['profile', 'Profil', 'user']],
+  courier: [['home', 'Utama', 'home'], ['register', 'Daftar', 'camera', true], ['history', 'Rekod', 'list']],
+  admin: [['home', 'Utama', 'home'], ['verify', 'Semak', 'checkc'], ['counter', 'Kaunter', 'wallet'], ['reports', 'Laporan', 'chart'], ['profile', 'Lagi', 'user']]
+};
+const ROLE_NAME = { student: 'Pelajar', courier: 'Courier', admin: 'Staf MPK' };
+
+// ---------------------------------------------------------------- render root
+function render() {
+  const v = Store.v;
+  if (!v.me) return renderAuth();
+  const me = v.me, [page] = route();
+  const allowed = NAV[me.role].map((n) => n[0]).concat(['notifications']);
+  if (!allowed.includes(page)) return go('home');
+  const unread = (v.notifications || []).filter((n) => !n.read).length;
+  const pending = me.role === 'admin' ? v.parcels.filter((p) => p.status === 'arrived').length : 0;
+  const unknownN = me.role === 'admin' ? v.parcels.filter((p) => p.status === 'unknown').length : 0;
+  const title = (NAV[me.role].find((n) => n[0] === page) || [0, 'Notifikasi'])[1];
+  $app.innerHTML = `<div class="shell">
+    <aside class="side">
+      <div class="brand"><div class="brand-mark">${I('box')}</div><div><div class="brand-name">e-Parcel</div><div class="brand-sub muted">Kolej UPM</div></div></div>
+      <nav class="nav">${NAV[me.role].map(([k, l, ic]) => `<button class="nav-btn ${page === k ? 'on' : ''}" data-go="${k}">${I(ic)}<span>${l}</span>${k === 'verify' && pending ? `<b class="badge">${pending}</b>` : ''}${k === 'unknown' && unknownN ? `<b class="badge" style="background:var(--amber)">${unknownN}</b>` : ''}</button>`).join('')}</nav>
+      <button class="side-user" data-go="profile">${avatar(me)}<div><b>${esc(me.name)}</b><small>${ROLE_NAME[me.role]}${me.role === 'courier' ? ' · ' + esc(me.company) : ''}</small></div></button>
+    </aside>
+    <section class="main">
+      <header class="top">
+        <div class="mobile-brand brand"><div class="brand-mark">${I('box', 'sm')}</div><div class="brand-name">e-Parcel</div></div>
+        <div class="top-title">${esc(title)}</div>
+        <div class="top-actions">
+          <button class="icon-btn lang-btn" data-act="set-lang" data-l="${I18N.lang === 'en' ? 'ms' : 'en'}" aria-label="Tukar bahasa" data-notr>${I18N.lang === 'en' ? 'BM' : 'EN'}</button>
+          <button class="icon-btn" data-act="theme" aria-label="Tukar tema">${I(prefs.theme === 'dark' ? 'sun' : 'moon')}</button>
+          <button class="icon-btn" data-act="notifs" aria-label="Notifikasi (${unread} baharu)">${I('bell')}${unread ? `<span class="dot">${unread > 9 ? '9+' : unread}</span>` : ''}</button>
+        </div>
+      </header>
+      <div class="content" id="page">${renderPage(page, me, v)}</div>
+    </section>
+    <nav class="tabbar">${TABS[me.role].map(([k, l, ic, fab]) => fab
+      ? `<button data-go="${k}" class="${page === k ? 'on' : ''}"><span class="fab">${I(ic)}</span>${l}</button>`
+      : `<button data-go="${k}" class="${page === k ? 'on' : ''}">${I(ic)}<span>${l}</span>${k === 'verify' && pending ? `<b class="badge">${pending}</b>` : ''}</button>`).join('')}</nav>
+  </div>`;
+  afterRender(page);
 }
-function transactionCard(tx){
- const methodIcon=tx.method==='Tunai'?'💵':tx.method==='QR'?'▦':'↗';
- return "<button type='button' class='transaction-row transaction-button' data-action='transaction-details' data-id='"+esc(tx.id)+"' aria-label='Buka semua butiran transaksi "+esc(tx.id)+"'><div class='transaction-mark'>"+methodIcon+"</div><div class='transaction-main'><strong>"+esc(tx.student)+"</strong><small>"+esc(tx.tracking)+" · "+esc(tx.matric)+" · "+formatMalaysiaDateTime(new Date(tx.createdAt))+"</small><small class='transaction-open-hint'>Tekan untuk butiran penuh →</small></div><strong class='transaction-amount'>"+money(tx.amount)+"</strong></button>";
+function renderPage(page, me, v) {
+  const r = me.role;
+  if (page === 'profile') return profilePage(me);
+  if (page === 'help') return helpPage(r);
+  if (r === 'student') return page === 'parcels' ? studentParcels(v) : studentHome(me, v);
+  if (r === 'courier') return page === 'register' ? courierRegister(me, v) : page === 'history' ? courierHistory(v) : courierHome(me, v);
+  return ({ unknown: adminUnknown, verify: adminVerify, counter: adminCounter, schedule: adminSchedule, parcels: adminParcels, reports: adminReports }[page] || adminHome)(me, v);
 }
-function transactionGroups(rows){
- return ['Tunai','QR','Pindahan bank'].map(method=>{const items=rows.filter(tx=>tx.category===method),sum=items.reduce((total,tx)=>total+tx.amount,0);return items.length?"<section class='transaction-group'><div class='transaction-group-head'><strong>"+method+"</strong><span>"+items.length+" rekod</span><b>"+money(sum)+"</b></div><div class='table-like'>"+items.map(transactionCard).join('')+"</div></section>":''}).join('');
+const avatar = (u, cls = '') => `<div class="avatar ${cls}">${u.photo ? `<img src="${esc(u.photo)}" alt="">` : esc(initials(u.name))}</div>`;
+const trk = (p) => p.tracking || 'Tracking tak terbaca';
+const pill = (p) => `<span class="pill ${p.status}">${EP.STATUS[p.status].label}</span>`;
+const sizeIcon = (k) => ({ kecil: '✉️', sederhana: '📦', besar: '🧳' }[k] || '📦');
+const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Selamat pagi' : h < 15 ? 'Selamat tengah hari' : h < 19 ? 'Selamat petang' : 'Selamat malam'; };
+const today = () => new Date().toLocaleDateString(I18N.locale(), { weekday: 'long', day: 'numeric', month: 'long' });
+const hello = (title, sub, btn = '') => `<div class="hello"><div><small>${today()}</small><h1>${title}</h1><p>${sub}</p></div>${btn}</div>`;
+const empty = (ic, t, s, btn = '') => `<div class="empty">${`<div class="em">${I(ic, 'lg')}</div>`}<b>${t}</b><p>${s}</p>${btn ? `<div style="margin-top:16px">${btn}</div>` : ''}</div>`;
+const tile = (ic, color, n, label, goTo, alert) => `<button class="tile ${alert ? 'alert' : ''}" ${goTo ? `data-go="${goTo}"` : ''}><div class="ti ${color}">${I(ic)}</div><div><b>${n}</b><span>${label}</span></div></button>`;
+
+// ---------------------------------------------------------------- auth screens
+const langSwitch = (cls = '') => `<div class="lang-switch ${cls}" data-notr role="group" aria-label="Language"><button class="${I18N.lang === 'ms' ? 'on' : ''}" data-act="set-lang" data-l="ms">BM</button><button class="${I18N.lang === 'en' ? 'on' : ''}" data-act="set-lang" data-l="en">EN</button></div>`;
+let googleIdentityInitialized = false, googleRetryTimer = null;
+function initGoogleSignIn(attempt = 0) {
+  const slot = document.querySelector('#google-button-slot');
+  if (!slot) return;
+  if (!window.google?.accounts?.id) {
+    if (attempt < 30 && !googleRetryTimer) googleRetryTimer = setTimeout(() => { googleRetryTimer = null; initGoogleSignIn(attempt + 1); }, 200);
+    else if (attempt >= 30) slot.textContent = 'Google Sign-In tidak dapat dimuatkan. Semak sambungan internet.';
+    return;
+  }
+  const clientId = window.EPARCEL_CONFIG?.googleClientId;
+  if (!clientId) { slot.textContent = 'Google Client ID belum dikonfigurasi.'; return; }
+  if (!googleIdentityInitialized) {
+    window.google.accounts.id.initialize({ client_id: clientId, callback: handleGoogleCredential, auto_select: false });
+    googleIdentityInitialized = true;
+  }
+  slot.replaceChildren();
+  window.google.accounts.id.renderButton(slot, { type: 'standard', theme: 'outline', size: 'large', text: 'signin_with', shape: 'rectangular', width: 320, logo_alignment: 'left' });
 }
-function visibleTransactions(){
- const rows=filteredTransactions();
- if(state.transactionCategory==='cash')return rows.filter(tx=>tx.category==='Tunai');
- if(state.transactionCategory==='electronic')return rows.filter(tx=>tx.category==='QR'||tx.category==='Pindahan bank');
- return rows;
+window.initGoogleSignIn = initGoogleSignIn;
+async function handleGoogleCredential(response) {
+  if (!response?.credential) return showErr('auth-err', 'Google tidak memulangkan token log masuk. Cuba lagi.');
+  try {
+    const result = await Store.googleLogin(response.credential, ui.authRole);
+    if (result.newAccount) {
+      ui.googleCredential = response.credential; ui.googleIdentity = result.identity;
+      ui.signupRole = ui.authRole; ui.authView = 'signup'; ui.college = ''; render(); return;
+    }
+    ui.googleCredential = ''; ui.googleIdentity = null;
+    go('home'); toast(`Selamat datang, ${first(Store.v.me.name)}!`);
+  } catch (err) {
+    showErr('auth-err', err);
+    window.google?.accounts?.id?.disableAutoSelect();
+  }
 }
-function transactionDetailsModal(tx){
- const createdAt=formatMalaysiaDateTime(new Date(tx.createdAt));
- const fields=[['Status bayaran','Direkod · parcel diserahkan'],['No. transaksi',tx.id],['Tarikh dan masa',createdAt],['Kategori bayaran',tx.category||tx.method],['Jumlah diterima',money(tx.amount)],['Nama student',tx.student],['No. matrik',tx.matric],['ID parcel',tx.parcelId],['Tracking number',tx.tracking],['No. rujukan',tx.reference||'—'],['Direkod oleh',tx.recordedBy||'MPK']];
- const body="<div class='detail-grid transaction-details-grid'>"+fields.map(([label,value])=>"<div><small>"+esc(label)+"</small><strong>"+esc(value??'—')+"</strong></div>").join('')+"</div>";
- modal('Butiran penuh transaksi',tx.id+' · '+createdAt,body,"<div class='form-actions'><button class='quiet' data-action='close-modal'>Tutup</button></div>");
+function renderAuth() {
+  const v = Store.v, view = ui.authView;
+  const art = `<section class="auth-art"><div class="brand"><div class="brand-mark">${I('box')}</div><div><div class="brand-name">e-Parcel</div><div class="brand-sub">Parcel kolej UPM</div></div></div>
+    <div class="auth-hero"><h1>Parcel sampai.<br>Ambil tanpa beratur.</h1><p>Dapat notifikasi bila parcel tiba, pilih masa ambil, dan tunjuk kod di kaunter. Itu sahaja.</p>
+    <div class="how"><div><i>1</i>Courier daftar parcel di kolej</div><div><i>2</i>MPK sahkan &amp; simpan di rak</div><div><i>3</i>Anda ambil dengan kod 6 digit</div></div></div>
+    <div class="auth-foot">Untuk pelajar, courier dan staf MPK kolej UPM</div></section>`;
+  let card;
+  if (view === 'signup') card = signupCard(v);
+  else card = `<div class="auth-card">
+      <h2>Log masuk</h2><p class="lead">Pilih jenis akaun dan teruskan dengan Google.</p>
+      ${!v.hasAdmin ? `<div class="setup-banner">${I('alert')}<div><b>Sistem baharu.</b> Akaun Google staf UPM pertama boleh digunakan untuk menyediakan MPK.</div></div>` : ''}
+      <div class="role-pick" aria-label="Pilih jenis akaun">
+        <button class="role-opt ${ui.authRole === 'student' ? 'on' : ''}" data-act="google-role" data-role="student"><span class="ri">${I('user')}</span><span><b>Student</b><small>Akaun @student.upm.edu.my</small></span></button>
+        <button class="role-opt ${ui.authRole === 'admin' ? 'on' : ''}" data-act="google-role" data-role="admin"><span class="ri">${I('shield')}</span><span><b>MPK</b><small>Akaun @upm.edu.my</small></span></button>
+        <button class="role-opt ${ui.authRole === 'courier' ? 'on' : ''}" data-act="google-role" data-role="courier"><span class="ri">${I('truck')}</span><span><b>Courier</b><small>Akaun Gmail biasa</small></span></button>
+      </div>
+      <div id="google-button-slot" style="display:flex;justify-content:center;min-height:44px;margin-top:16px"></div>
+      <p class="err" id="auth-err" role="alert"></p>
+      <p class="auth-switch">Student/MPK perlukan akaun UPM sebenar. Courier boleh guna akaun Gmail biasa.</p>
+    </div>`;
+  $app.innerHTML = `<main class="auth">${langSwitch('auth-lang')}${art}<section class="auth-panel">${card}</section></main>`;
+  if (view !== 'signup') initGoogleSignIn();
 }
-function transactionsPage(){
- const periodRows=filteredTransactions(),rows=visibleTransactions();
- const total=periodRows.reduce((sum,tx)=>sum+tx.amount,0),cash=periodRows.filter(tx=>tx.category==='Tunai').reduce((sum,tx)=>sum+tx.amount,0),qr=periodRows.filter(tx=>tx.category==='QR').reduce((sum,tx)=>sum+tx.amount,0),bank=periodRows.filter(tx=>tx.category==='Pindahan bank').reduce((sum,tx)=>sum+tx.amount,0);
- const periodName={daily:'Hari ini',weekly:'Minggu ini',monthly:'Bulan ini'}[state.statementPeriod]||'Hari ini';
- const filterName=state.transactionCategory==='cash'?'Tunai':state.transactionCategory==='electronic'?'QR & pindahan bank':'Semua kaedah';
- const historyTitle='Sejarah transaksi · '+periodName+(state.transactionCategory==='all'?'':' · '+filterName);
- return welcome('Transaksi & penyata','Kutipan '+periodName.toLowerCase()+' · pilih ringkasan untuk buka transaksi berkaitan.',"<button class='secondary' data-action='print-statement'>Cetak / Simpan PDF</button>")+
- "<div class='toolbar'><select id='statement-period' class='filter-select'><option value='daily' "+(state.statementPeriod==='daily'?'selected':'')+">Harian</option><option value='weekly' "+(state.statementPeriod==='weekly'?'selected':'')+">Mingguan</option><option value='monthly' "+(state.statementPeriod==='monthly'?'selected':'')+">Bulanan</option></select><button class='primary' data-action='export-statement'>Muat turun penyata CSV</button></div>"+
- "<section class='grid stats finance-stats'>"+financeStat('wallet',money(total),'Jumlah kutipan · '+periodName,'all')+financeStat('box',money(cash),'Tunai','cash')+financeStat('qr',money(qr+bank),'QR & pindahan bank','electronic')+"</section>"+
- "<section class='grid two-col transaction-layout'><div class='panel' id='transaction-history'><div class='panel-head'><div><h2>"+esc(historyTitle)+"</h2><span class='pill'>"+rows.length+" rekod</span></div>"+(state.transactionCategory==='all'?'':"<button class='link-btn' data-action='transaction-filter-reset'>Tunjuk semua transaksi</button>")+"</div><div class='transaction-groups'>"+(rows.length?transactionGroups(rows):"<div class='empty'>Belum ada transaksi untuk pilihan ini.</div>")+"</div></div><aside class='panel'><div class='panel-head'><h2>Kategori bayaran</h2></div><div class='category-total'><span>💵 Tunai</span><strong>"+money(cash)+"</strong></div><div class='category-total'><span>▦ QR</span><strong>"+money(qr)+"</strong></div><div class='category-total'><span>↗ Pindahan bank</span><strong>"+money(bank)+"</strong></div></aside></section><p class='footer-note'>Penyata demo berdasarkan rekod bayaran di kaunter. Semakan akhir dan rekonsiliasi dibuat oleh MPK.</p>";
+function signupCard(v) {
+  const r = ui.signupRole;
+  if (!r) return `<div class="auth-card"><button class="back" data-act="auth-view" data-view="login">${I('left', 'sm')} Kembali</button>
+    <h2>Cipta akaun</h2><p class="lead">Siapa anda? Pilih satu untuk teruskan.</p>
+    <div class="role-pick">
+      <button class="role-opt" data-act="signup-as" data-role="student"><span class="ri">${I('user')}</span><span><b>Saya pelajar</b><small>Terima & ambil parcel di kolej</small></span></button>
+      <button class="role-opt" data-act="signup-as" data-role="courier"><span class="ri">${I('truck')}</span><span><b>Saya courier</b><small>Hantar & daftar parcel ke kolej</small></span></button>
+      <button class="role-opt" data-act="signup-as" data-role="admin"><span class="ri">${I('shield')}</span><span><b>Saya staf MPK</b><small>Urus kaunter parcel kolej</small></span></button>
+    </div>
+    <p class="auth-switch">Sudah ada akaun? <button class="link" data-act="auth-view" data-view="login">Log masuk</button></p></div>`;
+  const blocks = EP.COLLEGES[ui.college] || [];
+  const identity = ui.googleIdentity || {}, googleEmail = identity.email || '', googleName = identity.name || '';
+  const fields = {
+    student: `<div class="field"><label>Nama penuh</label><input class="input" name="name" autocomplete="name" value="${esc(googleName)}" placeholder="Seperti dalam kad matrik" required></div>
+      <div class="grid2"><div class="field"><label>No. matrik · daripada email UPM</label><input class="input" name="matric" value="${esc(googleEmail.split('@')[0].toUpperCase())}" readonly required></div>
+      <div class="field"><label>No. telefon</label><input class="input" name="phone" type="tel" autocomplete="tel" placeholder="01X-XXX XXXX" required></div></div>
+      <div class="field"><label>Email Google</label><input class="input" name="email" type="email" value="${esc(googleEmail)}" readonly required></div>
+      <div class="grid2"><div class="field"><label>Kolej</label><select class="select" name="college" data-change="college" required><option value="">Pilih</option>${Object.keys(EP.COLLEGES).map((c) => `<option value="${esc(c)}" ${ui.college === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>Blok</label>${blocks.length ? `<select class="select" name="block" required><option value="">Pilih blok</option>${blocks.map((b) => `<option value="${esc(b)}">${b}</option>`).join('')}</select>` : `<input class="input" name="block" placeholder="${ui.college ? 'Nama kolej / blok' : 'Pilih kolej dahulu'}" ${ui.college ? '' : 'disabled'}>`}</div></div>`,
+    courier: `<div class="field"><label>Nama penuh</label><input class="input" name="name" autocomplete="name" value="${esc(googleName)}" required></div>
+      <div class="field"><label>Syarikat courier</label><select class="select" name="company" required><option value="">Pilih syarikat</option>${EP.COURIERS.map((c) => `<option value="${esc(c)}">${c}</option>`).join('')}</select></div>
+      <div class="grid2"><div class="field"><label>No. telefon</label><input class="input" name="phone" type="tel" autocomplete="tel" required></div>
+      <div class="field"><label>ID courier <span class="muted">(pilihan)</span></label><input class="input" name="courierId"></div></div>
+      <div class="field"><label>Email Google</label><input class="input" name="email" type="email" value="${esc(googleEmail)}" readonly required></div>`,
+    admin: `${v.hasAdmin ? `<div class="field"><label>Kod jemputan MPK</label><input class="input" name="invite" placeholder="6 aksara, daripada admin sedia ada" required><span class="hint">Minta kod ini daripada staf MPK yang sudah berdaftar (Profil → Kod jemputan).</span></div>` : `<div class="setup-banner">${I('shield')}<div>Anda akan jadi <b>admin MPK pertama</b>. Selepas ini, staf lain perlukan kod jemputan anda.</div></div>`}
+      <div class="field"><label>Nama penuh</label><input class="input" name="name" autocomplete="name" value="${esc(googleName)}" required></div>
+      <div class="grid2"><div class="field"><label>No. telefon</label><input class="input" name="phone" type="tel" autocomplete="tel" required></div>
+      <div class="field"><label>ID staf <span class="muted">(pilihan)</span></label><input class="input" name="staffId"></div></div>
+      <div class="field"><label>Email Google</label><input class="input" name="email" type="email" value="${esc(googleEmail)}" readonly required></div>`
+  }[r];
+  return `<div class="auth-card"><button class="back" data-act="google-back">${I('left', 'sm')} Kembali ke log masuk</button>
+    <h2>${{ student: 'Akaun pelajar', courier: 'Akaun courier', admin: 'Akaun staf MPK' }[r]}</h2><p class="lead">Google disahkan: ${esc(googleEmail)}. Lengkapkan maklumat profil untuk daftar.</p>
+    <form class="form" data-form="signup">${fields}
+      <p class="err" id="auth-err"></p>
+      <button class="btn btn-primary btn-lg btn-block" type="submit">Cipta akaun ${I('right', 'sm')}</button>
+    </form></div>`;
 }
-function exportStatement(){const rows=visibleTransactions(),headers=['No transaksi','Tarikh dan masa','Tracking','Nama student','No matrik','Kategori bayaran','Jumlah RM','No rujukan'];const cell=value=>`"${String(value??'').replace(/"/g,'""')}"`;const lines=[headers,...rows.map(tx=>[tx.id,formatMalaysiaDateTime(new Date(tx.createdAt)),tx.tracking,tx.student,tx.matric,tx.category,Number(tx.amount).toFixed(2),tx.reference])].map(row=>row.map(cell).join(',')).join('\r\n');const blob=new Blob(['\uFEFF',lines],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`eparcel-penyata-${state.statementPeriod}-${malaysiaDateKey()}.csv`;link.click();URL.revokeObjectURL(url);toast(`Penyata ${state.statementPeriod} dimuat turun.`)}
-function counterPaymentModal(p){modal('Rekod bayaran di kaunter',`Parcel ${esc(p.tracking)} · ${esc(p.recipient)} (${esc(p.matric)})`,`<div class="notice-card"><strong>${esc(p.courier)} · ${esc(p.item)}</strong><p>Lokasi simpan: ${esc(p.location||'Belum ditetapkan oleh MPK')}</p></div><form id="counter-payment-form"><input type="hidden" name="parcelId" value="${esc(p.id)}" /><div class="form-grid"><div class="field"><label>Kaedah bayaran diterima</label><select name="method" id="counter-method"><option>Tunai</option><option>QR</option><option>Pindahan bank</option></select></div><div class="field"><label>Jumlah diterima (RM)</label><input type="number" name="amount" min="0" step="0.01" value="${Number(p.price||0).toFixed(2)}" required /></div><div class="field full hidden" id="reference-wrap"><label>No. rujukan transaksi</label><input name="reference" placeholder="Rujukan QR / pindahan bank" /></div></div></form>`,`<div class="form-actions"><button class="quiet" data-action="close-modal">Batal</button><button class="primary" type="submit" form="counter-payment-form">Sahkan bayaran & serahan</button></div>`)}
-function parcelDetailsModal(p){const locationMarkup=state.role==='admin'?`<form id="location-form"><input type="hidden" name="parcelId" value="${esc(p.id)}" /><div class="field"><label>Lokasi simpanan · isi oleh MPK</label><input name="location" value="${esc(p.location||'')}" placeholder="Contoh: Rak B-04" required /><small>Courier tidak perlu mengisi lokasi simpanan.</small></div></form>`:state.role==='student'&&p.location?`<div><small>Lokasi pengambilan</small><strong>${esc(p.location)}</strong></div>`:'';const body=`<div class="detail-grid"><div><small>Status</small>${statusPill(p)}</div><div><small>Courier</small><strong>${esc(p.courier)}</strong></div><div><small>Penerima</small><strong>${esc(p.recipient)}</strong></div><div><small>No. matrik</small><strong>${esc(p.matric)}</strong></div><div><small>Butiran / saiz</small><strong>${esc(p.item)}</strong></div><div><small>Tarikh</small><strong>${esc(p.date)}</strong></div>${state.role==='student'&&p.location?`<div><small>Lokasi pengambilan</small><strong>${esc(p.location)}</strong></div>`:''}<div><small>Bayaran</small><strong>${p.payMethod?`${esc(p.payMethod)} · ${money(p.price)}`:'Bayaran direkod MPK di kaunter'}</strong></div>${p.transactionId&&state.role==='admin'?`<div><small>No. transaksi</small><strong>${esc(p.transactionId)}</strong></div>`:''}${p.handoverDate?`<div><small>Tarikh serahan</small><strong>${esc(p.handoverDate)}</strong></div>`:''}</div>${state.role==='admin'?`<div class="location-edit">${locationMarkup}</div>`:''}<p class="detail-note">Maklumat penerima daripada barcode/gambar label perlu disahkan oleh MPK. AI extraction dalam prototaip ini disimulasikan.</p>`;const footer=state.role==='admin'?`<div class="form-actions"><button class="quiet" data-action="close-modal">Tutup</button><button class="primary" type="submit" form="location-form">Simpan lokasi</button></div>`:`<div class="form-actions"><button class="quiet" data-action="close-modal">Tutup</button></div>`;modal('Butiran penuh parcel',`ID ${esc(p.id)} · Tracking ${esc(p.tracking)}`,body,footer)}
-function intakePage(){return `${welcome('Daftar parcel baharu','Scan barcode, ambil gambar label dan semak cadangan AI sebelum hantar.',`<span class="pill">COURIER</span>`)}<section class="grid two-col"><div class="panel"><div class="steps"><i class="step active"></i><i class="step"></i><i class="step"></i></div><div class="panel-head"><h2>1. Scan barcode</h2><span class="action-icon">▧</span></div><div class="field"><label>Nombor tracking</label><div style="display:flex;gap:8px"><input id="tracking-input" style="height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;flex:1" placeholder="Scan barcode atau masukkan manual" /><button class="secondary" data-action="mock-scan">Scan</button></div></div><div class="field" style="margin-top:15px"><label>2. Gambar label parcel</label><div class="upload-box">Ambil atau muat naik gambar label<input type="file" accept="image/*" capture="environment" id="label-upload" /><img id="label-preview" class="preview hidden" /></div></div><button class="primary" style="margin-top:16px" data-action="extract">✦ Baca label dengan AI</button></div><div class="panel"><div class="panel-head"><h2>3. Semak maklumat</h2><span class="pill amber">Perlu pengesahan</span></div><div class="form-grid"><div class="field full"><label>Nama penerima (cadangan AI)</label><input id="recipient-input" placeholder="Akan diisi daripada label" /></div><div class="field"><label>No. matrik</label><input id="matric-input" placeholder="Semak dengan penerima" /></div><div class="field"><label>Syarikat courier</label><select id="courier-input"><option>J&T Express</option><option>Shopee Express</option><option>Ninja Van</option><option>Pos Laju</option><option>Lain-lain</option></select></div><div class="field"><label>Saiz parcel</label><select id="size-input"><option>Parcel kecil</option><option>Parcel sederhana</option><option>Parcel besar</option></select></div></div><button class="primary" style="margin-top:17px;width:100%" data-action="submit-intake">Hantar untuk MPK approve →</button></div></section><p class="footer-note">AI extraction dan barcode scan dalam prototaip ini ialah simulasi. Sambungan sebenar perlukan model OCR dan backend.</p>`}
-function profilePage(){const idLabel=state.role==='student'?'No. matrik':state.role==='admin'?(state.user.adminType==='Staff'?'Staff ID':'ID MPK'):'Courier ID',idValue=state.user.accountId||state.user.matric||state.user.courierId||'—';return `${welcome('Profil akaun','Semak dan kemas kini maklumat akaun anda.',`<button class="primary" data-action="edit-profile">✎ Edit profil</button>`)}<div class="panel profile-panel"><div class="profile-heading">${avatarMarkup('avatar-lg')}<div><h2>${esc(state.user.name)}</h2><span class="pill">${state.role==='student'?'Student':state.role==='admin'?`Admin · ${esc(state.user.adminType||'MPK')}`:'Courier'}</span></div></div><div class="form-grid profile-details"><div class="field"><label>Nama</label><div class="read-value">${esc(state.user.name||'—')}</div></div><div class="field"><label>Email</label><div class="read-value">${esc(state.user.email||'—')}</div></div><div class="field"><label>No. telefon</label><div class="read-value">${esc(state.user.phone||'—')}</div></div><div class="field"><label>Jantina</label><div class="read-value">${esc(state.user.gender||'—')}</div></div><div class="field"><label>${idLabel}</label><div class="read-value">${esc(idValue)}</div></div>${state.role==='student'?`<div class="field"><label>Kolej</label><div class="read-value">${esc(state.user.college||'—')}</div></div><div class="field"><label>Blok</label><div class="read-value">${esc(state.user.block||'—')}</div></div>`:state.role==='courier'?`<div class="field"><label>Syarikat courier</label><div class="read-value">${esc(state.user.company||'—')}</div></div>`:`<div class="field"><label>Jenis admin</label><div class="read-value">${esc(state.user.adminType||'MPK')}</div></div>`}</div><button class="quiet" style="margin-top:20px" data-action="logout">Log keluar</button></div>`}
-function profileEditModal(isRequired=false){state.profilePhotoDraft=null;const isStudent=state.role==='student',isAdmin=state.role==='admin',idLabel=isStudent?'No. matrik':isAdmin?(state.user.adminType==='Staff'?'Staff ID':'No. matrik'):'Courier ID',idValue=state.user.accountId||state.user.matric||state.user.courierId||'';const common=`<div class="field"><label>Nama</label><input name="name" value="${esc(state.user.name||'')}" required /></div><div class="field"><label>Email Google</label><input name="email" type="email" value="${esc(state.user.email||'')}" readonly required /></div><div class="field"><label>No. telefon</label><input name="phone" value="${esc(state.user.phone||'')}" required /></div>`;const gender=`<select name="gender" required><option value="" ${!state.user.gender?'selected':''}>Pilih jantina</option><option value="Lelaki" ${state.user.gender==='Lelaki'?'selected':''}>Lelaki</option><option value="Perempuan" ${state.user.gender==='Perempuan'?'selected':''}>Perempuan</option></select>`;const extra=isStudent?`<div class="field"><label>${idLabel} · daripada akaun UPM</label><input name="accountId" value="${esc(idValue)}" readonly required /></div><div class="field"><label>Jantina</label>${gender}</div><div class="field"><label>Kolej</label><input name="college" value="${esc(state.user.college||'')}" required /></div><div class="field"><label>Blok</label><input name="block" value="${esc(state.user.block||'')}" required /></div>`:isAdmin?`<div class="field"><label>Jenis admin</label><select name="adminType" required><option ${state.user.adminType==='MPK'?'selected':''}>MPK</option><option ${state.user.adminType==='Staff'?'selected':''}>Staff</option></select></div><div class="field"><label>${idLabel}</label><input name="accountId" value="${esc(idValue)}" required /></div><div class="field"><label>Jantina</label>${gender}</div>`:`<div class="field"><label>Nama syarikat</label><input name="company" value="${esc(state.user.company||'')}" required /></div><div class="field"><label>${idLabel}</label><input name="accountId" value="${esc(idValue)}" required /></div><div class="field"><label>Jantina</label>${gender}</div>`;const body=`<form id="profile-form"><div class="profile-photo-edit">${avatarMarkup('avatar-lg')}<div class="field"><label>Gambar profil</label><input id="profile-photo" type="file" accept="image/*" capture="user" /><small>Pilih gambar atau ambil gambar menggunakan kamera.</small></div></div><div class="form-grid">${common}${extra}</div></form>`;const footer=isRequired?`<div class="form-actions"><button class="primary" type="submit" form="profile-form">Simpan dan teruskan</button></div>`:`<div class="form-actions"><button class="quiet" data-action="close-modal">Batal</button><button class="primary" type="submit" form="profile-form">Simpan perubahan</button></div>`;modal(isRequired?'Lengkapkan profil':'Edit profil',isRequired?'Lengkapkan maklumat ini sebelum menggunakan e-Parcel.':'Maklumat ini disimpan pada profil demo dalam browser ini.',body,footer)}function modal(title,subtitle,body,footer=''){document.querySelector('.modal-backdrop')?.remove();document.body.insertAdjacentHTML('beforeend',`<div class="modal-backdrop" data-action="dismiss"><section class="modal" role="dialog" aria-modal="true"><div class="modal-head"><div><h2>${title}</h2><p>${subtitle}</p></div><button class="close" data-action="close-modal" aria-label="Tutup">×</button></div>${body}${footer}</section></div>`);applyLanguage(document.querySelector(".modal-backdrop"))}
-function closeModal(){document.querySelector('.modal-backdrop')?.remove()}
-function bookingModal(){const ready=state.parcels.filter(p=>p.matric===state.user.matric&&p.status==='ready');if(!ready.length)return toast('Tiada parcel sedia untuk dijadualkan.');const today=malaysiaDateKey();modal('Jadualkan pengambilan','Pilih parcel dan hari anda akan datang. Bayaran dibuat di kaunter semasa serahan.',`<form id="booking-form"><div class="parcel-list">${ready.map(p=>`<label class="parcel-row" style="cursor:pointer"><input type="checkbox" name="parcel" value="${p.id}" checked /><div class="parcel-info"><strong>${esc(p.courier)} · ${esc(p.tracking)}</strong><small>${esc(p.item)}</small></div>${statusPill(p)}</label>`).join('')}</div><div class="field" style="margin-top:17px"><label>Tarikh pengambilan</label><input type="date" name="date" min="${today}" value="${today}" required /></div><p style="font-size:11px;margin:10px 0 0">MPK akan nampak senarai parcel mengikut tarikh ini.</p></form>`,`<div class="form-actions"><button class="quiet" data-action="close-modal">Batal</button><button class="primary" form="booking-form">Sahkan jadual</button></div>`)}
-function proofModal(id){const eligible=state.parcels.filter(p=>p.matric===state.user.matric&&['ready','scheduled'].includes(p.status));const chosen=eligible.find(p=>p.id===id)||eligible[0];if(!chosen)return toast('Tiada parcel yang boleh disahkan.');modal('Hantar bukti serahan','Ambil gambar parcel yang diterima. MPK akan semak padanan dan rekod bayaran semasa serahan di kaunter.',`<div class="notice-card"><strong>${esc(chosen.courier)} · ${esc(chosen.tracking)}</strong><p>${esc(chosen.item)} · Penerima: ${esc(chosen.recipient)}</p></div><div class="upload-box">📷 Ambil gambar parcel / label<input type="file" accept="image/*" capture="environment" id="proof-upload" /><img id="proof-preview" class="preview hidden" /></div><div id="match-result" class="banner hidden" style="margin-top:12px"><span>✦</span><div><strong>Padanan AI (simulasi)</strong>Gambar dihantar untuk MPK semak bersama parcel sebenar.</div></div><input type="hidden" id="proof-id" value="${chosen.id}" />`,`<div class="form-actions"><button class="quiet" data-action="close-modal">Batal</button><button class="primary" data-action="submit-proof">Hantar kepada MPK</button></div>`)}document.addEventListener('click',e=>{
- const actionEl=e.target.closest('[data-action]');if(!actionEl)return;const action=actionEl.dataset.action;if(action==="language-toggle"){state.language=state.language==="ms"?"en":"ms";try{localStorage.setItem("eparcel.language",state.language)}catch{}renderApp();return}if(state.profileSetupRequired){toast('Lengkapkan profil dahulu sebelum menggunakan e-Parcel.');return}
- if(action==='demo-menu'){state.demoOpen=!state.demoOpen;state.notificationOpen=false;state.settingsOpen=false;renderApp();return}
- if(action==='demo-menu-close'){state.demoOpen=false;renderApp();return}
- if(action==='demo-role'){state.role=actionEl.dataset.role;state.user={...state.profiles[state.role]};state.googleSubject='';state.googleAccountNew=false;state.profileSetupRequired=false;state.page='home';state.demoOpen=false;state.notificationOpen=false;state.settingsOpen=false;state.chatMessages=[];renderApp();return}
- if(action==='role'){state.role=actionEl.dataset.role;state.user={...state.profiles[state.role]};render()}
- if(action==='toggle-signup'){state.signup=!state.signup;render()}
- if(action==='passkey-login')loginWithPasskey();
- if(action==='passkey-register')registerPasskey();
- if(action==='nav'){state.demoOpen=false;state.page=actionEl.dataset.page;if(state.page==='parcels'){state.parcelFilter=actionEl.dataset.filter||'all';state.parcelSearch=''}renderApp()}
- if(action==='start-label-photo'){state.page='intake';renderApp();setTimeout(()=>{const upload=document.querySelector('#label-upload');upload?.scrollIntoView({behavior:'smooth',block:'center'});upload?.focus({preventScroll:true});upload?.closest('.upload-box')?.classList.add('upload-attention');toast('Pilih gambar label atau ambil gambar parcel untuk mula.')},40)}
- if(action==='book')bookingModal();
- if(action==='proof')proofModal(actionEl.dataset.id);
- if(action==='approve'){const p=state.parcels.find(x=>x.id===actionEl.dataset.id);if(p){p.status='ready';renderApp();toast('Parcel diluluskan dan student boleh jadualkan pengambilan.')}}
- if(action==='details'){const p=state.parcels.find(x=>x.id===actionEl.dataset.id);if(p)parcelDetailsModal(p)}
- if(action==='close-modal'||(action==='dismiss'&&e.target===actionEl))closeModal();
- if(action==='mock-scan'){document.querySelector('#tracking-input').value='JTE'+Math.floor(100000000+Math.random()*899999999);toast('Barcode demo berjaya discan.')}
- if(action==='extract'){const tracking=document.querySelector('#tracking-input').value.trim();if(!tracking){toast('Scan atau masukkan tracking number dahulu.');return}document.querySelector('#recipient-input').value='Aisyah Rahman';document.querySelector('#matric-input').value='GS61234';document.querySelector('.steps').innerHTML='<i class="step active"></i><i class="step active"></i><i class="step"></i>';toast('AI demo jumpa cadangan nama dan nombor matrik. Sila semak.')}
- if(action==='submit-intake'){const tracking=document.querySelector('#tracking-input')?.value.trim();if(!tracking){toast('Masukkan nombor tracking dahulu.');return}if(state.parcels.some(p=>p.tracking.toLowerCase()===tracking.toLowerCase())){toast('Tracking number ini sudah wujud dalam sistem.');return}const recipient=document.querySelector('#recipient-input').value.trim();const matric=document.querySelector('#matric-input').value.trim();if(!recipient||!matric){toast('Baca label dengan AI dan lengkapkan penerima dahulu.');return}state.parcels.unshift({id:'EP-'+Date.now().toString().slice(-8),tracking,courier:document.querySelector('#courier-input').value,recipient,matric,item:document.querySelector('#size-input').value+' · belum ditimbang',status:'pending',date:formatMalaysiaDate(new Date()),price:0,addedBy:'courier'});state.page='home';renderApp();toast('Parcel dihantar. MPK akan menerima notifikasi untuk approve.')}
- if(action==='submit-proof'){const id=document.querySelector('#proof-id')?.value,p=state.parcels.find(x=>x.id===id),file=document.querySelector('#proof-upload')?.files?.[0];if(!p)return;if(!file){toast('Muat naik gambar parcel sebelum hantar.');return}p.status='awaiting_payment';p.proofSubmittedAt=new Date().toISOString();closeModal();renderApp();toast('Bukti dihantar. Sila tunjuk parcel kepada MPK untuk pengesahan dan bayaran di kaunter.')}
- if(action==='counter-pay'){const p=state.parcels.find(x=>x.id===actionEl.dataset.id);if(p)counterPaymentModal(p)}
- if(action==='transaction-summary'){state.transactionCategory=actionEl.dataset.category||'all';renderApp();document.querySelector('#transaction-history')?.scrollIntoView({behavior:'smooth',block:'start'})}
- if(action==='transaction-filter-reset'){state.transactionCategory='all';renderApp();document.querySelector('#transaction-history')?.scrollIntoView({behavior:'smooth',block:'start'})}
- if(action==='transaction-details'){const tx=state.transactions.find(x=>x.id===actionEl.dataset.id);if(tx)transactionDetailsModal(tx)}
- if(action==='export-statement')exportStatement();
- if(action==='print-statement')window.print(); if(action==='notifications'){state.notificationOpen=!state.notificationOpen;state.settingsOpen=false;state.demoOpen=false;renderApp()}
- if(action==='settings'){state.settingsOpen=!state.settingsOpen;state.notificationOpen=false;state.demoOpen=false;renderApp()}
- if(action==='settings-close'){state.settingsOpen=false;renderApp()}
- if(action==='theme-set'){setTheme(actionEl.dataset.theme);renderApp()}
- if(action==='notification-toggle'){state.notifications=!state.notifications;try{localStorage.setItem('eparcel.notifications',state.notifications?'on':'off')}catch{}renderApp();toast(state.notifications?'Notifikasi dihidupkan.':'Notifikasi dimatikan.')}
- if(action==='edit-profile')profileEditModal();
- if(action==='chat-toggle'){state.chatOpen=true;renderApp()}
- if(action==='chat-close'){state.chatOpen=false;renderApp()}
- if(action==='ask-faq'){const q=actionEl.dataset.question;state.chatMessages.push({from:'user',text:q},{from:'ai',text:answerChat(q)});state.chatOpen=true;renderApp();setTimeout(()=>{const el=document.querySelector('#chat-messages');if(el)el.scrollTop=el.scrollHeight},0)}
- if(action==='logout'){state.googleSubject='';state.googleAccountNew=false;state.profileSetupRequired=false;state.demoOpen=false;state.view='login';state.signup=false;render()}
+
+// ---------------------------------------------------------------- shared parcel parts
+function timeline(p) {
+  const s = EP.STATUS[p.status].step;
+  return `<div class="timeline">${EP.STEPS.map((l, i) => `<div class="step ${i < s || p.status === 'collected' ? 'done' : i === s ? 'now' : ''}"><i>${i < s || p.status === 'collected' ? I('check') : ''}</i>${l}</div>`).join('')}</div>`;
+}
+function parcelRow(p, extra = '') {
+  const sub = extra || `${esc(p.courier)} · ${fmtDate(p.createdAt)}`;
+  return `<button class="row" data-act="parcel" data-id="${p.id}"><div class="ri">${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="">` : sizeIcon(p.size)}</div><div class="rm"><b>${esc(trk(p))}</b><small>${sub}</small></div><div class="rx">${pill(p)}${I('right', 'sm')}</div></button>`;
+}
+function parcelSheet(id) {
+  const v = Store.v, me = v.me, p = v.parcels.find((x) => x.id === id); if (!p) return;
+  const rows = [['Courier', esc(p.courier)], ['Saiz', EP.sizeOf(p.size).label], ['Penerima', `${esc(p.recipientName)} · ${esc(p.matric)}`], ['Tiba', `${fmtDate(p.createdAt)}, ${fmtTime(p.createdAt)}`]];
+  if (p.location) rows.push(['Lokasi', `<span class="loc" style="font-size:16px">${esc(p.location)}</span>`]);
+  if (p.status !== 'arrived') rows.push(['Caj', money(p.fee)]);
+  if (p.pickup && p.status === 'scheduled') rows.push(['Masa ambil', `${dayLabel(p.pickup.date)} · ${esc(p.pickup.slot)}`]);
+  if (p.payment) rows.push(['Bayaran', `${esc(p.payment.method)} · ${esc(p.payment.txId)}`]);
+  if (me.role !== 'student') rows.push(['Didaftar oleh', esc(p.courierName || '-')]);
+  const hist = p.history.map((h) => `<div class="notif"><div class="ni">${I(h.status === 'collected' ? 'checkc' : h.status === 'scheduled' ? 'cal' : h.status === 'ready' ? 'shield' : 'truck', 'sm')}</div><div><b>${EP.STATUS[h.status].label}</b><p>${esc(h.by)} · ${fmtDate(h.at)}, ${fmtTime(h.at)}</p></div></div>`).reverse().join('');
+  let actions = '';
+  if (me.role === 'student' && ['ready', 'scheduled'].includes(p.status)) actions = `<button class="btn btn-primary" data-act="book" data-id="${p.id}">${I('cal', 'sm')} ${p.status === 'scheduled' ? 'Tukar masa ambil' : 'Pilih masa ambil'}</button>`;
+  if (me.role === 'admin' && p.status === 'arrived') actions = `<button class="btn btn-primary" data-act="verify" data-id="${p.id}">${I('checkc', 'sm')} Sahkan parcel</button>`;
+  if (me.role === 'admin' && ['ready', 'scheduled'].includes(p.status)) actions = `<button class="btn btn-primary" data-act="to-counter" data-code="${p.code}">${I('wallet', 'sm')} Serah di kaunter</button>`;
+  openSheet(`<div class="sheet-head"><div><h2>${esc(trk(p))}</h2><p>${pill(p)}</p></div><button class="x" data-act="close">${I('x')}</button></div>
+    <div class="sheet-body">${timeline(p)}
+      ${me.role === 'student' && ['ready', 'scheduled'].includes(p.status) ? `<div class="banner green">${I('key')}<div>Kod ambil anda <b class="code" style="font-size:26px;display:block;margin-top:4px">${p.code}</b></div></div>` : ''}
+      <div class="kv">${rows.map(([k, val]) => `<div class="${k === 'Penerima' ? 'full' : ''}"><small>${k}</small><b>${val}</b></div>`).join('')}</div>
+      ${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="Gambar label" style="width:100%;border-radius:14px;border:1px solid var(--line)">` : ''}
+      <div><div class="label" style="margin-bottom:4px">Sejarah</div>${hist}</div>
+    </div>${actions ? `<div class="sheet-foot">${actions}</div>` : ''}`);
+}
+
+// ---------------------------------------------------------------- student
+function studentHome(me, v) {
+  const active = v.parcels.filter((p) => p.status !== 'collected').sort((a, b) => EP.STATUS[b.status].step - EP.STATUS[a.status].step);
+  const done = v.parcels.filter((p) => p.status === 'collected');
+  const readyN = active.filter((p) => p.status !== 'arrived').length;
+  const sub = active.length ? (readyN ? `${readyN} parcel sedia untuk diambil.` : 'Parcel anda sedang disemak oleh MPK.') : 'Tiada parcel menunggu buat masa ini.';
+  return `${hello(`${greet()}, ${esc(first(me.name))} 👋`, sub)}
+    ${active.length ? `<div class="list" style="gap:16px">${active.map(studentCard).join('')}</div>` : `<div class="card">${empty('box', 'Belum ada parcel', 'Kami akan hantar notifikasi sebaik courier daftar parcel untuk no. matrik <b>' + esc(me.matric) + '</b>.')}</div>`}
+    ${done.length ? `<div class="section-title"><h2>Baru diambil</h2><button class="link" data-go="parcels">Lihat semua</button></div><div class="list">${done.slice(0, 3).map((p) => parcelRow(p, `Diambil ${fmtDate(p.collectedAt)} · ${money(p.fee)}`)).join('')}</div>` : ''}
+    <div style="margin-top:18px">${findCard()}</div>
+    <div class="section-title"><h2>Cara ambil parcel</h2></div>
+    <div class="tiles">${tile('bell', 'violet', '1', 'Tunggu notifikasi “sedia diambil”')}${tile('cal', 'amber', '2', 'Pilih tarikh & masa ambil')}${tile('key', 'green', '3', 'Tunjuk kod 6 digit di kaunter')}</div>`;
+}
+function studentCard(p) {
+  let next;
+  if (p.status === 'arrived') next = `<div class="next"><p>${I('clock', 'sm')} Parcel dah sampai di kolej. <b>MPK sedang menyemak</b> — kami akan maklumkan bila sedia.</p></div>`;
+  else if (p.status === 'ready') next = `<div class="next"><p>Sedia di <b>${esc(p.location)}</b>. Pilih masa supaya MPK sediakan parcel anda.</p><button class="btn btn-primary" data-act="book" data-id="${p.id}">${I('cal', 'sm')} Pilih masa ambil</button></div>`;
+  else next = `<div class="next"><p>${I('cal', 'sm')} <b>${dayLabel(p.pickup.date)}, ${esc(p.pickup.slot)}</b> · ${esc(p.location)}</p><button class="btn btn-soft btn-sm" data-act="book" data-id="${p.id}">Tukar masa</button></div>`;
+  const code = p.status === 'arrived' ? '' : `<div class="code-box"><div style="flex:1"><small>Kod ambil</small><div class="code">${p.code}</div></div><div style="text-align:right"><small>Bayar di kaunter</small><b style="font-size:20px;font-family:var(--display)">${money(p.fee)}</b><div class="muted" style="font-size:12px">Tunai · QR · Pindahan bank</div></div></div>`;
+  return `<article class="pcard"><button class="pcard-head" data-act="parcel" data-id="${p.id}" style="border:0;background:none;width:100%;text-align:left"><div class="ri">${sizeIcon(p.size)}</div><div class="rm"><b>${esc(p.courier)} · ${esc(trk(p))}</b><small>Tiba ${ago(p.createdAt)} · ${EP.sizeOf(p.size).label}</small></div>${pill(p)}</button>${timeline(p)}${code}${next}</article>`;
+}
+const findCard = () => `<form class="card pad" data-form="find" style="display:grid;gap:10px"><div style="display:flex;gap:12px;align-items:center"><div class="ti amber" style="width:42px;height:42px;border-radius:13px;display:grid;place-items:center;flex:none">${I('search')}</div><div><b>Tak jumpa parcel anda?</b><p class="muted" style="font-size:13px">Jika label tak dapat dibaca, parcel disimpan sebagai “tak dikenali”. Cari dengan nombor tracking dari app kedai online.</p></div></div>
+  <div class="input-wrap"><input class="input" name="tracking" placeholder="Nombor tracking penuh" autocapitalize="characters" autocomplete="off" required><button class="btn btn-primary in-btn" type="submit">Cari</button></div><p class="err" id="find-err"></p></form>`;
+function findSheet(tracking, r) {
+  if (!r.found) return openSheet(`<div class="sheet-head"><div><h2>Tiada padanan</h2><p>${esc(String(tracking).toUpperCase())}</p></div><button class="x" data-act="close">${I('x')}</button></div><div class="sheet-body">${empty('search', 'Tiada parcel tak dikenali dengan tracking ini', 'Parcel mungkin belum tiba, atau sudah didaftarkan terus atas nama anda (lihat Parcel saya). Semak semula nombor tracking.')}</div>`);
+  const p = r.parcel;
+  openSheet(`<div class="sheet-head"><div><h2>Parcel dijumpai</h2><p>${esc(p.courier)} · tiba ${fmtDate(p.createdAt)}</p></div><button class="x" data-act="close">${I('x')}</button></div>
+    <div class="sheet-body">${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="Gambar label" style="width:100%;max-height:260px;object-fit:contain;background:var(--wash);border-radius:14px">` : ''}
+      <div class="kv"><div><small>Tracking</small><b>${esc(p.tracking)}</b></div><div><small>Saiz</small><b>${EP.sizeOf(p.size).label}</b></div></div>
+      <div class="banner">${I('shield')}<div>Dengan menuntut, anda sahkan parcel ini milik anda. MPK akan semak nama pada label dengan kad matrik anda semasa pengambilan.</div></div>
+      <p class="err" id="sheet-err"></p></div>
+    <div class="sheet-foot"><button class="btn btn-ghost" data-act="close">Bukan saya</button><button class="btn btn-primary" data-act="claim" data-id="${p.id}" data-tracking="${esc(p.tracking)}">${I('check', 'sm')} Ini parcel saya</button></div>`);
+}
+function studentParcels(v) {
+  const list = v.parcels.filter((p) => (ui.parcelTab === 'active' ? p.status !== 'collected' : p.status === 'collected'));
+  return `${hello('Parcel saya', 'Semua parcel yang didaftarkan atas no. matrik anda.')}
+    <div class="tabs"><button class="tab ${ui.parcelTab === 'active' ? 'on' : ''}" data-act="ptab" data-tab="active">Aktif (${v.parcels.filter((p) => p.status !== 'collected').length})</button><button class="tab ${ui.parcelTab === 'done' ? 'on' : ''}" data-act="ptab" data-tab="done">Selesai (${v.parcels.filter((p) => p.status === 'collected').length})</button></div>
+    ${ui.parcelTab === 'active' ? `<div style="margin-bottom:14px">${findCard()}</div>` : ''}
+    ${list.length ? `<div class="list">${list.map((p) => parcelRow(p, p.status === 'collected' ? `Diambil ${fmtDate(p.collectedAt)} · ${money(p.fee)} · ${esc(p.payment ? p.payment.method : '')}` : `${esc(p.courier)} · ${EP.STATUS[p.status].label}${p.location ? ' · ' + esc(p.location) : ''}`)).join('')}</div>` : `<div class="card">${empty('box', ui.parcelTab === 'active' ? 'Tiada parcel aktif' : 'Belum ada sejarah', 'Parcel akan muncul di sini secara automatik.')}</div>`}`;
+}
+function bookSheet(id) {
+  const v = Store.v; const p = v.parcels.find((x) => x.id === id);
+  const others = v.parcels.filter((x) => ['ready', 'scheduled'].includes(x.status));
+  const days = Array.from({ length: 5 }, (_, i) => isoDay(new Date(Date.now() + i * 864e5)));
+  const sel = { date: p.pickup ? p.pickup.date : days[0], slot: p.pickup ? p.pickup.slot : '' };
+  openSheet(`<div class="sheet-head"><div><h2>Pilih masa ambil</h2><p>MPK akan sediakan parcel anda di kaunter.</p></div><button class="x" data-act="close">${I('x')}</button></div>
+    <form class="sheet-body" data-form="book" id="book-form">
+      ${others.length > 1 ? `<div class="field"><label>Parcel</label>${others.map((x) => `<label class="result ${x.id === id ? 'on' : ''}"><input type="checkbox" name="ids" value="${x.id}" ${x.id === id ? 'checked' : ''}><div class="rm"><b>${esc(trk(x))}</b><small>${esc(x.courier)} · ${money(x.fee)}</small></div></label>`).join('')}</div>` : `<input type="hidden" name="ids" value="${id}">`}
+      <div class="field"><label>Tarikh</label><div class="choice-row">${days.map((d) => `<label class="chip ${sel.date === d ? 'on' : ''}"><input class="sr" type="radio" name="date" value="${d}" ${sel.date === d ? 'checked' : ''}>${dayLabel(d)}</label>`).join('')}</div></div>
+      <div class="field"><label>Masa</label><div class="choice-row">${EP.SLOTS.map((s) => `<label class="chip ${sel.slot === s ? 'on' : ''}"><input class="sr" type="radio" name="slot" value="${esc(s)}" ${sel.slot === s ? 'checked' : ''}>${I('clock', 'sm')} ${s}</label>`).join('')}</div></div>
+      <div class="banner">${I('wallet')}<div>Bayar <b>di kaunter</b> semasa ambil — tunai, QR atau pindahan bank. Tunjuk kod ambil kepada staf MPK.</div></div>
+      <p class="err" id="sheet-err"></p>
+      <button class="btn btn-primary btn-lg btn-block" type="submit">Sahkan masa ambil</button>
+    </form>`);
+}
+
+// ---------------------------------------------------------------- courier
+function courierHome(me, v) {
+  const t = isoDay(new Date());
+  const todayList = v.parcels.filter((p) => isoDay(p.createdAt) === t);
+  return `${hello(`${greet()}, ${esc(first(me.name))}`, `${esc(me.company)} · daftar setiap parcel yang anda hantar ke kolej.`, `<button class="btn btn-primary btn-lg" data-go="register">${I('camera')} Daftar parcel</button>`)}
+    <button class="card pad" data-go="register" style="width:100%;display:flex;gap:16px;align-items:center;text-align:left;border:0;background:linear-gradient(140deg,#1458d4,#3b85f7);color:#fff;margin-bottom:16px"><div style="width:58px;height:58px;border-radius:18px;background:#ffffff26;display:grid;place-items:center">${I('scan', 'lg')}</div><div style="flex:1"><b style="font-size:18px;font-family:var(--display)">Ambil gambar label</b><p style="color:#dbe7ff;font-size:14px">AI baca tracking &amp; penerima. Tak perlu taip apa-apa.</p></div>${I('right')}</button>
+    <div class="tiles">${tile('box', 'blue', todayList.length, 'Didaftar hari ini', 'history')}${tile('clock', 'violet', v.parcels.filter((p) => p.status === 'arrived').length, 'Menunggu semakan MPK', 'history')}${tile('alert', 'amber', v.parcels.filter((p) => p.status === 'unknown').length, 'Penerima tak dikenali', 'history')}</div>
+    <div class="section-title"><h2>Hari ini</h2><button class="link" data-go="history">Semua rekod</button></div>
+    ${todayList.length ? `<div class="list">${todayList.slice(0, 6).map((p) => parcelRow(p, `${esc(p.recipientName)} · ${fmtTime(p.createdAt)}`)).join('')}</div>` : `<div class="card">${empty('truck', 'Belum ada parcel hari ini', 'Tekan “Daftar parcel” bila tiba di kolej.')}</div>`}`;
+}
+function courierHistory(v) {
+  const q = ui.search.toLowerCase();
+  const list = v.parcels.filter((p) => !q || `${p.tracking} ${p.recipientName} ${p.matric}`.toLowerCase().includes(q));
+  return `${hello('Rekod parcel', 'Semua parcel yang anda daftarkan.')}
+    <div class="toolbar"><div class="search">${I('search')}<input class="input" data-input="search" value="${esc(ui.search)}" placeholder="Cari tracking, nama atau no. matrik"></div></div>
+    ${list.length ? `<div class="list">${list.map((p) => parcelRow(p, `${esc(p.recipientName)} · ${fmtDate(p.createdAt)}, ${fmtTime(p.createdAt)}`)).join('')}</div>` : `<div class="card">${empty('list', 'Tiada rekod', 'Parcel yang anda daftar akan disenaraikan di sini.')}</div>`}`;
+}
+function courierRegister(me, v) {
+  const r = ui.reg || (ui.reg = freshReg());
+  if (r.done) {
+    const known = r.done.status !== 'unknown';
+    return `<div class="reg"><div class="card success"><div class="ok" style="${known ? '' : 'background:var(--amber-50);color:var(--amber)'}">${I(known ? 'check' : 'alert')}</div><h2>${known ? 'Parcel didaftarkan' : 'Disimpan sebagai tak dikenali'}</h2>
+      <p class="muted" style="margin:8px 0 18px">${esc(r.done.tracking || 'Tracking tak terbaca')}${known ? ` untuk <b>${esc(r.done.name)}</b>.<br>Penerima telah dimaklumkan. MPK akan sahkan sebentar lagi.` : `.<br>Butiran penerima tidak dapat dikenal pasti. Parcel diletak di bahagian <b>Tak dikenali</b> — pelajar boleh tuntut dengan nombor tracking.`}</p>
+      <div class="list"><button class="btn btn-primary btn-lg btn-block" data-act="reg-next">${I('camera')} Daftar parcel seterusnya</button><button class="btn btn-ghost btn-block" data-go="home">Kembali ke utama</button></div></div></div>`;
+  }
+  const res = r.result, engine = Store.mode === 'server' && Store.ai ? `AI ${Store.ai === 'claude' ? 'Claude' : 'Gemini'}` : 'OCR dalam peranti';
+  let body;
+  if (!r.photo) {
+    body = `<label class="photo-drop big-drop"><span class="pi">${I('camera', 'lg')}</span><span><b style="display:block;color:var(--ink);font-size:17px">Ambil gambar label</b><small class="muted">AI akan baca tracking, nama &amp; no. matrik penerima</small></span><input class="sr" type="file" accept="image/*" capture="environment" data-change="reg-photo"></label>`;
+  } else {
+    const rows = !res ? '' : `
+      <div class="scan-res ${res.tracking ? 'ok' : 'bad'}">${I(res.tracking ? 'checkc' : 'alert')}<div class="rm"><small>Nombor tracking</small><b>${esc(res.tracking || 'Tidak terbaca')}</b>${res.bc ? '<span class="tag">barcode</span>' : ''}</div>${res.tracking ? '' : `<button type="button" class="btn btn-soft btn-sm" data-act="scan">${I('scan', 'sm')} Imbas barcode</button>`}</div>
+      <div class="scan-res ${res.match ? 'ok' : 'bad'}">${I(res.match ? 'checkc' : 'alert')}<div class="rm"><small>Penerima</small>${res.match ? `<b>${esc(res.match.name)}</b><span class="muted" style="font-size:13px">${esc(res.match.matric)} · ${esc(res.match.college || '')}${res.match.block ? ', ' + esc(res.match.block) : ''}</span>` : `<b>Tidak dikenali</b><span class="muted" style="font-size:13px">${res.extracted.name ? `Label: “${esc(res.extracted.name)}” — tiada akaun sepadan. ` : ''}Parcel akan masuk bahagian <b>Tak dikenali</b>; pelajar boleh tuntut dengan nombor tracking.</span>`}</div></div>
+      <p class="muted" style="font-size:12px">Dibaca oleh ${esc(res.source === 'claude' ? 'AI Claude' : res.source === 'gemini' ? 'AI Gemini' : res.source === 'ocr' ? 'OCR dalam peranti' : 'barcode sahaja')}</p>`;
+    body = `<div class="label-shot"><img src="${r.photo}" alt="Gambar label">${r.reading ? `<div class="reading"><span class="spin"></span>${esc(r.step || 'Membaca label…')}</div>` : ''}</div>
+      ${rows}
+      <label class="btn btn-ghost btn-sm" style="justify-self:start;cursor:pointer">${I('camera', 'sm')} Ambil semula<input class="sr" type="file" accept="image/*" capture="environment" data-change="reg-photo"></label>`;
+  }
+  const ready = res && !r.reading;
+  return `<div class="reg">${hello('Daftar parcel', `Ambil gambar label — ${engine} isi butiran untuk anda.`)}
+    <form class="list" style="gap:14px" data-form="reg">
+      <div class="card list" style="gap:12px"><h3 style="margin:0"><span class="num">1</span> Gambar label</h3>${body}</div>
+      <div class="card"><h3><span class="num">2</span> Saiz parcel</h3>
+        <div class="choice-cards">${EP.SIZES.map((s) => `<button type="button" class="choice-card ${r.size === s.key ? 'on' : ''}" data-act="reg-size" data-size="${s.key}"><span class="box-ico">${sizeIcon(s.key)}</span><b>${s.label}</b><small>${s.hint}</small></button>`).join('')}</div>
+      </div>
+      <p class="err" id="reg-err"></p>
+      <button class="btn btn-primary btn-lg btn-block" type="submit" ${ready ? '' : 'disabled'}>${I('check')} ${!ready ? 'Ambil gambar label dahulu' : res.match ? 'Daftar &amp; maklumkan penerima' : 'Daftar sebagai tak dikenali'}</button>
+    </form></div>`;
+}
+async function readLabel(file) {
+  const r = ui.reg; r.reading = true; r.result = null; r.step = 'Menyediakan gambar…'; render();
+  const step = (t) => { r.step = t; const el = document.querySelector('.reading'); if (el) el.innerHTML = `<span class="spin"></span>${esc(t)}`; };
+  try {
+    r.photo = await compressImage(file, 1400, 0.8); render();
+    r.result = await LabelReader.read(r.photo, file, step);
+    if (r.result.courier && EP.COURIERS.includes(r.result.courier)) r.courier = r.result.courier;
+  } catch (e) { r.result = { tracking: '', extracted: { name: '', matric: '', phone: '' }, match: null, source: null }; toast(errMsg(e), false); }
+  r.reading = false; render();
+}
+const TESS_SRC = ['vendor/tesseract.min.js', 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'];
+const LabelReader = {
+  async ocr(file) {
+    if (!window.Tesseract) { for (const src of TESS_SRC) { try { await loadScript(src); if (window.Tesseract) break; } catch {} } }
+    if (!window.Tesseract) throw new Error('OCR tidak dapat dimuatkan');
+    const job = window.Tesseract.recognize(file, 'eng');
+    const out = await Promise.race([job, new Promise((_, bad) => setTimeout(() => bad(new Error('OCR mengambil masa terlalu lama')), 60000))]);
+    return out.data.text;
+  },
+  async read(dataUrl, file, step) {
+    const res = { tracking: '', courier: '', extracted: { name: '', matric: '', phone: '' }, match: null, source: null, bc: false };
+    step('Mencari barcode…');
+    try { const eng = await Scanner.getEngine(); const bmp = await createImageBitmap(file); const t = (await eng.detect(bmp)).map(EP.normTracking).find(Boolean); if (t) { res.tracking = t; res.bc = true; } } catch {}
+    let f = null;
+    if (Store.mode === 'server' && Store.ai) {
+      step('AI sedang membaca label…');
+      try { const r = await api('POST', 'api/label/read', { image: dataUrl }); if (r.source) { f = r.fields; res.match = r.match; res.source = r.source; } } catch {}
+    }
+    if (!f) {
+      step('Membaca teks label dalam peranti…');
+      try { f = EP.parseLabelText(await this.ocr(file)); res.source = 'ocr'; } catch {}
+      if (f) res.match = Store.mode === 'server' ? (await api('POST', 'api/label/match', { extracted: f }).catch(() => ({ match: null }))).match : (() => { const s = EP.matchRecipient(Store.load(), f); return s ? { name: s.name, matric: s.matric, college: s.college, block: s.block } : null; })();
+    }
+    if (f) { if (!res.tracking) res.tracking = EP.normTracking(f.tracking); res.courier = f.courier || ''; res.extracted = { name: f.name || '', matric: f.matric || '', phone: f.phone || '' }; }
+    return res;
+  }
+};
+
+// ---------------------------------------------------------------- admin
+function adminHome(me, v) {
+  const t = isoDay(new Date());
+  const arrived = v.parcels.filter((p) => p.status === 'arrived');
+  const todayPick = v.parcels.filter((p) => p.status === 'scheduled' && p.pickup.date === t);
+  const waiting = v.parcels.filter((p) => ['ready', 'scheduled'].includes(p.status));
+  const todayTx = v.transactions.filter((x) => isoDay(x.at) === t);
+  return `${hello(`${greet()}, ${esc(first(me.name))}`, 'Ini tugasan kaunter parcel hari ini.', `<button class="btn btn-primary btn-lg" data-go="counter">${I('wallet')} Buka kaunter</button>`)}
+    <div class="tiles">${tile('checkc', 'violet', arrived.length, 'Perlu disemak', 'verify', arrived.length > 0)}${tile('cal', 'amber', todayPick.length, 'Akan diambil hari ini', 'schedule')}${tile('wallet', 'green', money(todayTx.reduce((s, x) => s + x.amount, 0)), `Kutipan hari ini · ${todayTx.length} transaksi`, 'reports')}</div>
+    ${v.parcels.some((p) => p.status === 'unknown') ? `<button class="banner" data-go="unknown" style="width:100%;border:0;text-align:left;margin-top:14px;background:var(--amber-50)">${I('alert')}<div><b>${v.parcels.filter((p) => p.status === 'unknown').length} parcel tak dikenali</b> — simpan di rak khas sementara menunggu tuntutan pelajar.</div>${I('right', 'sm')}</button>` : ''}
+    <div class="cols" style="margin-top:22px">
+      <div><div class="section-title" style="margin-top:0"><h2>Perlu disemak</h2><button class="link" data-go="verify">Semua</button></div>
+        ${arrived.length ? `<div class="list">${arrived.slice(0, 4).map((p) => verifyRow(p)).join('')}</div>` : `<div class="card">${empty('checkc', 'Semua sudah disemak 🎉', 'Parcel baharu daripada courier akan muncul di sini.')}</div>`}</div>
+      <div><div class="section-title" style="margin-top:0"><h2>Kaunter pantas</h2></div>
+        <form class="card pad form" data-form="quick-counter"><div class="field"><label>Kod ambil pelajar</label><input class="input big" name="q" inputmode="numeric" placeholder="6 digit" autocomplete="off"></div><button class="btn btn-primary btn-block" type="submit">Cari parcel</button></form>
+        <div class="banner" style="margin-top:12px">${I('box')}<div><b>${waiting.length} parcel</b> di rak menunggu pelajar.</div></div></div>
+    </div>`;
+}
+function adminUnknown(me, v) {
+  const list = v.parcels.filter((p) => p.status === 'unknown');
+  return `${hello('Parcel tak dikenali', 'Label tidak dapat dipadankan dengan mana-mana pelajar. Simpan di rak khas — pelajar boleh tuntut dengan nombor tracking.')}
+    <div class="banner" style="margin-bottom:16px">${I('search')}<div>Pelajar cari nombor tracking dalam app &amp; tekan <b>Tuntut</b>. Tuntutan masuk ke <b>Semak parcel</b> untuk anda sahkan dengan nama pada label.</div></div>
+    ${list.length ? `<div class="list">${list.map((p) => `<div class="row"><div class="ri">${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="">` : sizeIcon(p.size)}</div><div class="rm"><b>${esc(trk(p))}</b><small>${esc(p.courier)} · ${ago(p.createdAt)}${p.extracted && p.extracted.name ? ' · Label: “' + esc(p.extracted.name) + '”' : ''}${p.location ? ' · <b>' + esc(p.location) + '</b>' : ' · belum di rak'}</small></div><div class="rx"><button class="btn btn-ghost btn-sm" data-act="parcel" data-id="${p.id}">Lihat</button><button class="btn btn-primary btn-sm" data-act="manage-unknown" data-id="${p.id}">Urus</button></div></div>`).join('')}</div>` : `<div class="card">${empty('checkc', 'Tiada parcel tak dikenali', 'Semua label berjaya dipadankan dengan pelajar.')}</div>`}`;
+}
+function unknownSheet(id) {
+  const p = Store.v.parcels.find((x) => x.id === id); if (!p) return;
+  openSheet(`<div class="sheet-head"><div><h2>Urus parcel tak dikenali</h2><p>${esc(p.courier)} · ${esc(trk(p))}</p></div><button class="x" data-act="close">${I('x')}</button></div>
+    <form class="sheet-body" data-form="unknown"><input type="hidden" name="id" value="${p.id}">
+      ${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="Gambar label" style="width:100%;max-height:240px;object-fit:contain;background:var(--wash);border-radius:14px">` : ''}
+      <div class="field"><label>Lokasi simpanan</label><input class="input big" name="location" value="${esc(p.location || '')}" placeholder="cth: RAK X-01" autocomplete="off" required><span class="hint">Simpan parcel tak dikenali di rak berasingan.</span></div>
+      <div class="field"><label>No. matrik pemilik <span class="muted">(jika anda dapat baca dari label)</span></label><input class="input" name="matric" placeholder="Biarkan kosong jika tidak pasti" autocomplete="off"></div>
+      ${p.tracking ? '' : `<div class="field"><label>Nombor tracking <span class="muted">(dari label)</span></label><input class="input" name="tracking" autocomplete="off"></div>`}
+      <p class="err" id="sheet-err"></p>
+      <button class="btn btn-primary btn-lg btn-block" type="submit">Simpan</button></form>`);
+}
+function verifyRow(p) {
+  return `<div class="row"><div class="ri">${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="">` : sizeIcon(p.size)}</div><div class="rm"><b>${esc(p.recipientName)} · ${esc(p.matric)}</b><small>${esc(p.courier)} · ${esc(trk(p))} · ${ago(p.createdAt)}</small></div><div class="rx"><button class="btn btn-ghost btn-sm" data-act="parcel" data-id="${p.id}">Lihat</button><button class="btn btn-primary btn-sm" data-act="verify" data-id="${p.id}">Sahkan</button></div></div>`;
+}
+function adminVerify(me, v) {
+  const list = v.parcels.filter((p) => p.status === 'arrived');
+  return `${hello('Semak parcel', 'Pastikan nama &amp; no. matrik sama dengan label, simpan di rak, kemudian sahkan.')}
+    ${list.length ? `<div class="list">${list.map(verifyRow).join('')}</div>` : `<div class="card">${empty('checkc', 'Tiada parcel untuk disemak', 'Kerja bagus! Parcel baharu akan muncul secara automatik.')}</div>`}`;
+}
+function verifySheet(id) {
+  const p = Store.v.parcels.find((x) => x.id === id); if (!p) return;
+  const stu = (Store.v.students || []).find((s) => s.matric === p.matric);
+  const recent = [...new Set(Store.v.parcels.filter((x) => x.location).map((x) => x.location))].slice(0, 4);
+  openSheet(`<div class="sheet-head"><div><h2>Sahkan parcel</h2><p>${esc(p.courier)} · ${esc(trk(p))}</p></div><button class="x" data-act="close">${I('x')}</button></div>
+    <form class="sheet-body" data-form="verify"><input type="hidden" name="id" value="${p.id}">
+      ${p.labelPhoto ? `<img src="${esc(p.labelPhoto)}" alt="Gambar label" style="width:100%;max-height:220px;object-fit:contain;background:var(--wash);border-radius:14px">` : ''}
+      ${p.claimedBy ? `<div class="setup-banner" style="margin:0">${I('alert')}<div><b>Dituntut oleh pelajar.</b> Pastikan nama pada label sepadan sebelum sahkan.</div></div>` : ''}
+      <div class="kv"><div class="full"><small>Penerima</small><b>${esc(p.recipientName)} · ${esc(p.matric)}</b>${stu ? `<div class="muted" style="font-size:13px">${esc(stu.college)}${stu.block ? ', ' + esc(stu.block) : ''} · ${esc(stu.phone)} ✓ akaun berdaftar</div>` : `<div style="color:var(--amber);font-size:13px">Belum ada akaun e-Parcel — hubungi ${esc(p.recipientPhone || 'penerima')}</div>`}</div></div>
+      <div class="field"><label>Lokasi simpanan</label><input class="input big" name="location" value="${esc(p.location || '')}" placeholder="cth: RAK B-04" autocomplete="off" required>${recent.length ? `<div class="choice-row" style="margin-top:4px">${recent.map((l) => `<button type="button" class="chip" data-act="fill" data-target="location" data-value="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}</div>
+      <div class="field"><label>Saiz &amp; caj</label><div class="choice-cards">${EP.SIZES.map((s) => `<label class="choice-card ${p.size === s.key ? 'on' : ''}"><input class="sr" type="radio" name="size" value="${s.key}" data-fee="${s.fee}" ${p.size === s.key ? 'checked' : ''}><span class="box-ico">${sizeIcon(s.key)}</span><b>${s.label}</b><small>${money(s.fee)}</small></label>`).join('')}</div></div>
+      <p class="err" id="sheet-err"></p>
+      <button class="btn btn-primary btn-lg btn-block" type="submit">${I('check')} Sahkan &amp; maklumkan pelajar</button>
+    </form>`);
+}
+function adminCounter(me, v) {
+  const c = ui.counter, q = c.q.trim().toUpperCase();
+  let found = [];
+  if (q) {
+    const byCode = v.parcels.find((p) => p.code === q && ['ready', 'scheduled'].includes(p.status));
+    const matric = byCode ? byCode.matric : q;
+    found = v.parcels.filter((p) => ['ready', 'scheduled'].includes(p.status) && (p.matric === matric || p.tracking === q));
+    if (!found.length) { const k = q.toLowerCase(); found = v.parcels.filter((p) => ['ready', 'scheduled'].includes(p.status) && p.recipientName.toLowerCase().includes(k)); }
+    if (!c.sel.size || [...c.sel].some((id) => !found.find((p) => p.id === id))) { c.sel = new Set(byCode ? found.map((p) => p.id) : found.length === 1 ? [found[0].id] : []); }
+  }
+  const sel = found.filter((p) => c.sel.has(p.id));
+  const total = sel.reduce((s, p) => s + p.fee, 0);
+  const results = !q ? `<div class="card">${empty('key', 'Minta kod ambil daripada pelajar', 'Masukkan kod 6 digit, no. matrik atau nama untuk cari parcel.')}</div>`
+    : !found.length ? `<div class="card">${empty('search', 'Tiada parcel sedia', 'Semak semula kod. Parcel mungkin belum disahkan atau sudah diambil.')}</div>`
+      : `<div class="card pad list"><div class="label">${esc(found[0].recipientName)} · ${esc(found[0].matric)}</div>
+        ${found.map((p) => `<label class="result ${c.sel.has(p.id) ? 'on' : ''}"><input type="checkbox" data-change="counter-sel" value="${p.id}" ${c.sel.has(p.id) ? 'checked' : ''}><div class="rm"><b>${esc(trk(p))}</b><small>${esc(p.courier)} · ${EP.sizeOf(p.size).label} · ${money(p.fee)}${p.pickup && p.status === 'scheduled' ? ' · ' + dayLabel(p.pickup.date) : ''}</small></div><div class="loc">${esc(p.location)}</div></label>`).join('')}
+        <div class="field" style="margin-top:6px"><label>Kaedah bayaran</label><div class="choice-row">${EP.METHODS.map((m) => `<button type="button" class="chip ${c.method === m ? 'on' : ''}" data-act="method" data-m="${m}">${I(m === 'Tunai' ? 'wallet' : m === 'QR' ? 'scan' : 'refresh', 'sm')} ${m}</button>`).join('')}</div></div>
+        ${c.method !== 'Tunai' ? `<div class="field"><label>No. rujukan</label><input class="input" data-input="ref" value="${esc(c.ref)}" placeholder="cth: rujukan resit QR / bank"></div>` : ''}
+        <div class="total-bar"><span>Jumlah (${sel.length} parcel)</span><b>${money(total)}</b></div>
+        <p class="err" id="counter-err"></p>
+        <button class="btn btn-primary btn-lg btn-block" data-act="handover" ${sel.length ? '' : 'disabled'}>${I('check')} Terima bayaran &amp; serah parcel</button></div>`;
+  return `${hello('Kaunter', 'Cari dengan kod ambil, sahkan bayaran, serahkan parcel.')}
+    <div class="cols"><div>
+      <form class="card counter-hero" data-form="counter"><label class="label" for="cq">Kod ambil / no. matrik / nama</label><div class="input-wrap"><input class="input big" id="cq" name="q" value="${esc(c.q)}" placeholder="cth: 482913" autocomplete="off"><button class="btn btn-primary in-btn" type="submit">${I('search', 'sm')} Cari</button></div></form>
+      <div style="margin-top:14px">${results}</div></div>
+      <div><div class="banner">${I('shield')}<div><b>Tips kaunter</b><br>Padankan nama pada label dengan kad matrik. Untuk QR / pindahan bank, rekod no. rujukan dari resit pelajar.</div></div></div></div>`;
+}
+function adminSchedule(me, v) {
+  const list = v.parcels.filter((p) => p.status === 'scheduled').sort((a, b) => (a.pickup.date + a.pickup.slot).localeCompare(b.pickup.date + b.pickup.slot));
+  const groups = {}; list.forEach((p) => { (groups[p.pickup.date] = groups[p.pickup.date] || []).push(p); });
+  return `${hello('Jadual ambil', 'Sediakan parcel di kaunter mengikut masa pilihan pelajar.')}
+    ${list.length ? Object.entries(groups).map(([d, ps]) => `<div class="section-title"><h2>${dayLabel(d)}</h2><span class="muted">${ps.length} parcel</span></div><div class="list">${ps.map((p) => parcelRow(p, `${esc(p.recipientName)} · ${esc(p.pickup.slot)} · <b>${esc(p.location)}</b>`)).join('')}</div>`).join('') : `<div class="card">${empty('cal', 'Tiada pengambilan dijadualkan', 'Bila pelajar pilih masa ambil, senarai akan muncul di sini.')}</div>`}`;
+}
+function adminParcels(me, v) {
+  const q = ui.search.toLowerCase(), f = ui.parcelTab;
+  const list = v.parcels.filter((p) => (f === 'all' || f === 'active' || f === 'done' ? (f === 'all' ? true : f === 'active' ? p.status !== 'collected' : p.status === 'collected') : p.status === f) && (!q || `${p.tracking} ${p.recipientName} ${p.matric} ${p.location}`.toLowerCase().includes(q)));
+  const tabs = [['all', 'Semua'], ['arrived', 'Disemak'], ['ready', 'Sedia'], ['scheduled', 'Dijadual'], ['collected', 'Selesai']];
+  return `${hello('Semua parcel', `${v.parcels.length} parcel direkodkan.`)}
+    <div class="toolbar"><div class="search">${I('search')}<input class="input" data-input="search" value="${esc(ui.search)}" placeholder="Cari tracking, nama, matrik atau rak"></div></div>
+    <div class="tabs" style="overflow:auto;max-width:100%">${tabs.map(([k, l]) => `<button class="tab ${f === k ? 'on' : ''}" data-act="ptab" data-tab="${k}">${l}</button>`).join('')}</div>
+    ${list.length ? `<div class="list">${list.map((p) => parcelRow(p, `${esc(p.recipientName)} · ${esc(p.matric)}${p.location ? ' · ' + esc(p.location) : ''}`)).join('')}</div>` : `<div class="card">${empty('box', 'Tiada parcel', 'Cuba carian atau tapisan lain.')}</div>`}`;
+}
+function periodRange(k) {
+  const s = new Date(); s.setHours(0, 0, 0, 0);
+  if (k === 'week') s.setDate(s.getDate() - ((s.getDay() + 6) % 7));
+  if (k === 'month') s.setDate(1);
+  return s;
+}
+function periodTx(v) { const s = periodRange(ui.period); return v.transactions.filter((x) => new Date(x.at) >= s); }
+function adminReports(me, v) {
+  const rows = periodTx(v), sum = (m) => rows.filter((x) => !m || x.method === m).reduce((s, x) => s + x.amount, 0);
+  const pname = { today: 'Hari ini', week: 'Minggu ini', month: 'Bulan ini' }[ui.period];
+  return `${hello('Laporan kutipan', 'Semua bayaran yang direkod di kaunter.', `<div class="no-print" style="display:flex;gap:8px"><button class="btn btn-ghost" data-act="print">${I('print', 'sm')} Cetak / PDF</button><button class="btn btn-primary" data-act="csv">${I('download', 'sm')} CSV</button></div>`)}
+    <div class="tabs no-print">${[['today', 'Hari ini'], ['week', 'Minggu ini'], ['month', 'Bulan ini']].map(([k, l]) => `<button class="tab ${ui.period === k ? 'on' : ''}" data-act="period" data-p="${k}">${l}</button>`).join('')}</div>
+    <div class="money-tiles"><div class="mt main"><small>Jumlah · ${pname}</small><b>${money(sum())}</b></div><div class="mt"><small>Tunai</small><b>${money(sum('Tunai'))}</b></div><div class="mt"><small>QR</small><b>${money(sum('QR'))}</b></div><div class="mt"><small>Pindahan bank</small><b>${money(sum('Pindahan bank'))}</b></div></div>
+    <div class="card" style="overflow:auto">${rows.length ? `<table class="table"><thead><tr><th>Masa</th><th>Pelajar</th><th>Parcel</th><th>Kaedah</th><th class="right">Jumlah</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${fmtDate(x.at, { day: 'numeric', month: 'short' })}, ${fmtTime(x.at)}</td><td><b>${esc(x.studentName)}</b><div class="muted" style="font-size:12px">${esc(x.matric)}</div></td><td>${x.trackings.map(esc).join('<br>')}</td><td>${esc(x.method)}${x.reference ? `<div class="muted" style="font-size:12px">${esc(x.reference)}</div>` : ''}</td><td class="right"><b>${money(x.amount)}</b></td></tr>`).join('')}</tbody></table>` : empty('chart', 'Belum ada kutipan', `Tiada bayaran direkod untuk ${pname.toLowerCase()}.`)}</div>`;
+}
+function exportCSV() {
+  const rows = periodTx(Store.v);
+  const head = ['No transaksi', 'Tarikh', 'Masa', 'Nama pelajar', 'No matrik', 'Tracking', 'Kaedah', 'Rujukan', 'Jumlah (RM)', 'Direkod oleh'];
+  const cell = (s) => `"${String(s == null ? '' : s).replace(/"/g, '""')}"`;
+  const lines = [head, ...rows.map((x) => [x.id, fmtDate(x.at), fmtTime(x.at), x.studentName, x.matric, x.trackings.join(' / '), x.method, x.reference, x.amount.toFixed(2), x.by])].map((r) => r.map(cell).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + lines], { type: 'text/csv;charset=utf-8' }));
+  a.download = `eparcel-kutipan-${ui.period}-${isoDay(new Date())}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000); toast('Penyata CSV dimuat turun.');
+}
+
+// ---------------------------------------------------------------- profile, help, notifications
+function profilePage(me) {
+  const v = Store.v;
+  const info = [['Email', me.email], ['Telefon', me.phone]];
+  if (me.role === 'student') info.push(['No. matrik', me.matric], ['Kolej', `${me.college}${me.block ? ', ' + me.block : ''}`]);
+  if (me.role === 'courier') info.push(['Syarikat', me.company], ['ID courier', me.courierId || '—']);
+  if (me.role === 'admin') info.push(['ID staf', me.staffId || '—']);
+  const keys = me.passkeys || [];
+  return `${hello('Profil', 'Urus akaun, keselamatan dan tetapan.')}
+    <div class="cols"><div class="list" style="gap:16px">
+      <div class="card pad"><div style="display:flex;gap:16px;align-items:center;margin-bottom:16px"><label style="cursor:pointer;position:relative">${avatar(me, 'xl')}<input class="sr" type="file" accept="image/*" data-change="photo"><span class="icon-btn" style="position:absolute;right:-6px;bottom:-6px;width:30px;height:30px;border-radius:10px">${I('camera', 'sm')}</span></label><div style="flex:1"><h2 style="font-size:20px">${esc(me.name)}</h2><span class="muted">${ROLE_NAME[me.role]}</span></div><button class="btn btn-ghost btn-sm" data-act="edit-profile">${I('edit', 'sm')} Edit</button></div>
+        <div class="kv">${info.map(([k, val]) => `<div><small>${k}</small><b>${esc(val)}</b></div>`).join('')}</div></div>
+      <div class="card pad"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px"><div><h2 style="font-size:17px">Passkey</h2><p class="muted" style="font-size:13px">Log masuk dengan cap jari, Face ID atau PIN peranti — tanpa kata laluan.</p></div></div>
+        ${keys.length ? keys.map((k) => `<div class="setting"><div style="display:flex;gap:12px;align-items:center"><div class="ti blue" style="width:40px;height:40px;border-radius:12px;display:grid;place-items:center">${I('finger', 'sm')}</div><div><b>${esc(k.name)}</b><small>Ditambah ${fmtDate(k.createdAt)}${k.lastUsed ? ' · guna ' + ago(k.lastUsed) : ''}</small></div></div><button class="btn btn-danger btn-sm" data-act="rm-passkey" data-id="${esc(k.id)}" aria-label="Buang passkey">${I('trash', 'sm')}</button></div>`).join('') : `<p class="muted" style="padding:10px 0">Belum ada passkey.</p>`}
+        ${passkeySupported() ? `<button class="btn btn-soft btn-block" style="margin-top:10px" data-act="add-passkey">${I('plus', 'sm')} Tambah passkey untuk peranti ini</button>
+        <p class="muted" style="font-size:12px;margin-top:10px">Passkey yang disimpan dalam iCloud Keychain, Google Password Manager atau Windows Hello akan disync ke peranti anda yang lain. Di komputer lain, pilih “Guna telefon” untuk log masuk dengan imbas QR.${Store.mode === 'local' ? ' <b>Nota:</b> mod storan browser — akaun hanya wujud dalam browser ini. Jalankan server.js untuk guna di semua peranti.' : ''}</p>` : `<p class="banner" style="margin-top:10px">${I('alert')}<span>Passkey perlukan sambungan HTTPS (atau localhost) dan browser yang menyokongnya.</span></p>`}
+      </div></div>
+      <div class="list" style="gap:16px">
+        <div class="card pad"><h2 style="font-size:17px">Tetapan</h2>
+          <div class="setting"><div><b>Bahasa</b><small>Bahasa Melayu atau English</small></div>${langSwitch()}</div>
+          <div class="setting"><div><b>Mod gelap</b><small>Selesa di waktu malam</small></div><button class="switch ${prefs.theme === 'dark' ? 'on' : ''}" data-act="theme" role="switch" aria-checked="${prefs.theme === 'dark'}"><span></span></button></div>
+          <div class="setting"><div><b>Notifikasi browser</b><small>Makluman walaupun tab tidak dibuka</small></div><button class="switch ${prefs.push ? 'on' : ''}" data-act="push" role="switch" aria-checked="${prefs.push}"><span></span></button></div>
+        </div>
+        ${me.role === 'admin' ? `<div class="card pad"><h2 style="font-size:17px">Kod jemputan staf MPK</h2><p class="muted" style="font-size:13px;margin:4px 0 12px">Beri kod ini kepada staf baharu untuk daftar akaun MPK.</p><div style="display:flex;gap:10px;align-items:center"><div class="code" style="font-size:26px;flex:1">${esc(v.settings.inviteCode || '—')}</div><button class="btn btn-ghost btn-sm" data-act="copy" data-value="${esc(v.settings.inviteCode || '')}">${I('copy', 'sm')}</button><button class="btn btn-ghost btn-sm" data-act="regen">${I('refresh', 'sm')} Baharu</button></div>
+          <div class="kv" style="margin-top:14px"><div><small>Pelajar berdaftar</small><b>${v.counts.students}</b></div><div><small>Courier</small><b>${v.counts.couriers}</b></div></div></div>
+          <div class="card pad list"><button class="row" data-go="unknown">${I('alert')}<div class="rm"><b>Parcel tak dikenali</b></div>${I('right', 'sm')}</button><button class="row" data-go="schedule">${I('cal')}<div class="rm"><b>Jadual ambil</b></div>${I('right', 'sm')}</button><button class="row" data-go="parcels">${I('box')}<div class="rm"><b>Semua parcel</b></div>${I('right', 'sm')}</button><button class="row" data-go="help">${I('help')}<div class="rm"><b>Bantuan</b></div>${I('right', 'sm')}</button></div>` : ''}
+        <button class="btn btn-danger btn-block btn-lg" data-act="logout">${I('logout')} Log keluar</button>
+      </div></div>`;
+}
+const FAQ = {
+  student: [['Bagaimana saya tahu parcel sudah sampai?', 'Anda akan dapat notifikasi sebaik courier mendaftar parcel atas no. matrik anda, dan sekali lagi bila MPK sahkan parcel sedia diambil.'], ['Apa itu kod ambil?', 'Kod 6 digit yang unik untuk parcel anda. Tunjuk kod ini di kaunter MPK — staf akan cari parcel dan serahkan kepada anda.'], ['Perlu ke saya pilih masa ambil?', 'Digalakkan. MPK akan sediakan parcel di kaunter mengikut masa pilihan anda, jadi anda tak perlu menunggu lama.'], ['Berapa caj dan macam mana bayar?', 'Kecil RM1, sederhana RM2, besar RM3. Bayar di kaunter semasa ambil — tunai, QR atau pindahan bank.'], ['Parcel saya tak muncul?', 'Jika label rosak atau tak dapat dibaca, parcel disimpan sebagai “tak dikenali”. Masukkan nombor tracking penuh dalam kotak “Tak jumpa parcel anda?” dan tekan Tuntut. MPK akan sahkan dengan nama pada label.'], ['Kawan boleh ambilkan parcel saya?', 'Boleh — beri kod ambil anda kepada kawan dan pastikan dia bawa salinan kad matrik anda.']],
+  courier: [['Macam mana nak daftar parcel?', 'Tekan Daftar, ambil gambar label dengan jelas (seluruh label dalam gambar, tiada silau). AI akan baca nombor tracking, nama dan no. matrik penerima. Pilih saiz dan tekan Daftar.'], ['AI tak dapat baca label?', 'Ambil semula gambar dengan cahaya lebih baik. Jika tracking tak terbaca, tekan Imbas barcode. Jika penerima masih tak dikenali, daftar sahaja — parcel akan disimpan di bahagian Tak dikenali dan pelajar boleh menuntutnya.'], ['Perlu tulis lokasi rak?', 'Tidak. Staf MPK akan tetapkan lokasi simpanan semasa mengesahkan parcel.']],
+  admin: [['Langkah semak parcel?', 'Buka Semak parcel, bandingkan nama & no. matrik dengan label, letak parcel di rak dan masukkan lokasi, kemudian tekan Sahkan. Pelajar akan terima kod ambil.'], ['Pelajar datang tanpa kod?', 'Di Kaunter, cari dengan no. matrik atau nama. Sahkan identiti dengan kad matrik sebelum serah.'], ['Tambah staf MPK lain?', 'Kongsi kod jemputan di halaman Profil. Staf baharu pilih “Saya staf MPK” semasa daftar.'], ['Simpan penyata?', 'Buka Laporan, pilih tempoh, kemudian muat turun CSV atau cetak / simpan sebagai PDF.']]
+};
+function helpPage(r) {
+  return `${hello('Bantuan', 'Jawapan pantas untuk soalan biasa.')}<div class="list" style="max-width:760px">${FAQ[r].map(([q, a], i) => `<details class="faq" ${i === 0 ? 'open' : ''}><summary>${q}</summary><p>${a}</p></details>`).join('')}
+    <div class="banner" style="margin-top:8px">${I('phone')}<div><b>Masih perlukan bantuan?</b><br>Hubungi kaunter MPK kolej semasa waktu pejabat.</div></div></div>`;
+}
+function notifSheet() {
+  const list = Store.v.notifications || [];
+  openSheet(`<div class="sheet-head"><div><h2>Notifikasi</h2><p>${list.filter((n) => !n.read).length} belum dibaca</p></div><button class="x" data-act="close">${I('x')}</button></div>
+    <div class="sheet-body" style="gap:0">${list.length ? list.map((n) => `<div class="notif ${n.read ? '' : 'unread'}" ${n.parcelId ? `data-act="parcel" data-id="${n.parcelId}" style="cursor:pointer"` : ''}><div class="ni">${I('bell', 'sm')}</div><div style="flex:1"><b>${esc(n.title)}</b><p>${esc(n.body)}</p><time>${ago(n.at)}</time></div></div>`).join('') : empty('bell', 'Tiada notifikasi', 'Kemas kini parcel akan muncul di sini.')}</div>`);
+  if (list.some((n) => !n.read)) Store.act('markRead').then(() => { const d = document.querySelector('.icon-btn .dot'); if (d) d.remove(); }).catch(() => {});
+}
+function editProfileSheet() {
+  const me = Store.v.me;
+  openSheet(`<div class="sheet-head"><div><h2>Edit profil</h2></div><button class="x" data-act="close">${I('x')}</button></div>
+    <form class="sheet-body" data-form="profile">
+      <div class="field"><label>Nama penuh</label><input class="input" name="name" value="${esc(me.name)}" required></div>
+      <div class="field"><label>No. telefon</label><input class="input" name="phone" type="tel" value="${esc(me.phone)}" required></div>
+      ${me.role === 'student' ? `<div class="grid2"><div class="field"><label>Kolej</label><select class="select" name="college">${Object.keys(EP.COLLEGES).map((c) => `<option value="${esc(c)}" ${me.college === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="field"><label>Blok</label><input class="input" name="block" value="${esc(me.block || '')}"></div></div>` : ''}
+      ${me.role === 'courier' ? `<div class="field"><label>Syarikat</label><select class="select" name="company">${EP.COURIERS.map((c) => `<option value="${esc(c)}" ${me.company === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>` : ''}
+      <p class="err" id="sheet-err"></p><button class="btn btn-primary btn-lg btn-block" type="submit">Simpan</button></form>`);
+}
+function passkeyPromptSheet() {
+  openSheet(`<div class="sheet-head"><div><h2>Log masuk lebih pantas?</h2></div><button class="x" data-act="close">${I('x')}</button></div>
+    <div class="sheet-body"><div class="empty" style="padding:10px"><div class="em">${I('finger', 'lg')}</div><b>Aktifkan passkey</b><p>Guna cap jari, Face ID atau PIN peranti untuk log masuk lain kali. Lebih selamat daripada kata laluan, dan boleh disync ke peranti anda yang lain.</p></div></div>
+    <div class="sheet-foot"><button class="btn btn-ghost" data-act="close">Nanti</button><button class="btn btn-primary" data-act="add-passkey">${I('finger', 'sm')} Aktifkan</button></div>`);
+}
+
+// ---------------------------------------------------------------- sheets
+function openSheet(html) {
+  $sheet.innerHTML = `<div class="backdrop" data-act="backdrop"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
+  const f = $sheet.querySelector('input:not([type=hidden]):not(.sr), select'); if (f && window.matchMedia('(min-width:821px)').matches) setTimeout(() => f.focus(), 60);
+}
+function closeSheet() { Scanner.stop(); $sheet.innerHTML = ''; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $sheet.innerHTML) closeSheet(); });
+
+// ---------------------------------------------------------------- barcode scanner
+const ZXING_SRC = ['vendor/zxing.min.js', 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js', 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js'];
+const WANT = ['code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'codabar', 'qr_code', 'data_matrix', 'pdf417'];
+function loadScript(src) { return new Promise((ok, bad) => { const s = document.createElement('script'); s.src = src; s.async = true; s.onload = ok; s.onerror = () => { s.remove(); bad(); }; document.head.appendChild(s); }); }
+const Scanner = {
+  stream: null, timer: null, engine: null, busy: false,
+  async getEngine() {
+    if (this.engine) return this.engine;
+    if ('BarcodeDetector' in window) {
+      try {
+        const sup = await window.BarcodeDetector.getSupportedFormats();
+        const formats = WANT.filter((f) => sup.includes(f));
+        if (formats.length) { const d = new window.BarcodeDetector({ formats }); return (this.engine = { name: 'native', detect: async (src) => (await d.detect(src)).map((b) => b.rawValue) }); }
+      } catch {}
+    }
+    if (!window.ZXing) { for (const src of ZXING_SRC) { try { await loadScript(src); if (window.ZXing) break; } catch {} } }
+    if (!window.ZXing) throw new Error('Pengimbas tidak dapat dimuatkan. Semak sambungan internet atau taip nombor tracking.');
+    const Z = window.ZXing, hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.CODE_93, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.ITF, Z.BarcodeFormat.CODABAR, Z.BarcodeFormat.QR_CODE, Z.BarcodeFormat.DATA_MATRIX, Z.BarcodeFormat.PDF_417]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    const reader = new Z.MultiFormatReader(); reader.setHints(hints);
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+    return (this.engine = {
+      name: 'zxing',
+      detect: async (src) => {
+        const w = src.videoWidth || src.naturalWidth || src.width, h = src.videoHeight || src.naturalHeight || src.height;
+        const crop = src.videoWidth ? { x: w * 0.08, y: h * 0.25, w: w * 0.84, h: h * 0.5 } : { x: 0, y: 0, w, h };
+        const s = Math.min(1, 1100 / crop.w); canvas.width = Math.round(crop.w * s); canvas.height = Math.round(crop.h * s);
+        ctx.drawImage(src, crop.x, crop.y, crop.w, crop.h, 0, 0, canvas.width, canvas.height);
+        try { const lum = new Z.HTMLCanvasElementLuminanceSource(canvas); return [reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(lum))).getText()]; }
+        catch { return []; } finally { reader.reset(); }
+      }
+    });
+  },
+  async open(onCode) {
+    this.onCode = onCode;
+    openSheet(`<div class="sheet-head"><div><h2>Imbas barcode</h2><p>Letakkan barcode atau QR dalam kotak.</p></div><button class="x" data-act="close">${I('x')}</button></div>
+      <div class="sheet-body scanner"><div style="position:relative"><video id="scan-video" playsinline muted></video>
+        <div style="position:absolute;left:8%;right:8%;top:25%;bottom:25%;border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 999px #0006"></div>
+        <div id="scan-line" style="position:absolute;left:10%;right:10%;top:50%;height:2px;background:#ff4d5e;box-shadow:0 0 12px #ff4d5e"></div></div>
+        <p class="muted" id="scan-status" style="text-align:center;font-size:14px">Menghidupkan kamera…</p>
+        <div class="choice-row" style="justify-content:center"><button class="chip hidden" id="torch" data-act="torch">${I('flash', 'sm')} Lampu</button>
+        <label class="chip">${I('image', 'sm')} Ambil gambar barcode<input class="sr" type="file" accept="image/*" capture="environment" data-change="scan-photo"></label>
+        <button class="chip" data-act="close">${I('keyboard', 'sm')} Taip manual</button></div></div>`);
+    const status = (t) => { const el = document.getElementById('scan-status'); if (el) el.textContent = t; };
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error(), { name: 'NoCamera' });
+      const engineP = this.getEngine(); engineP.catch(() => {});
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      const video = document.getElementById('scan-video'); if (!video) return this.stop();
+      video.srcObject = this.stream; await video.play();
+      const track = this.stream.getVideoTracks()[0];
+      try { const cap = track.getCapabilities ? track.getCapabilities() : {}; if (cap.torch) document.getElementById('torch').classList.remove('hidden'); if (cap.focusMode && cap.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
+      const engine = await engineP;
+      status('Mengimbas… pastikan cahaya mencukupi');
+      const tick = async () => {
+        if (!this.stream) return;
+        if (!this.busy && video.readyState >= 2) {
+          this.busy = true;
+          try { const codes = await engine.detect(video); if (codes.length && codes[0]) return this.found(codes[0]); } catch {}
+          this.busy = false;
+        }
+        this.timer = setTimeout(tick, engine.name === 'native' ? 120 : 200);
+      };
+      tick();
+    } catch (e) {
+      this.stop(false);
+      const msg = e.name === 'NotAllowedError' ? 'Akses kamera ditolak. Benarkan kamera dalam tetapan browser, atau ambil gambar barcode.'
+        : e.name === 'NotFoundError' || e.name === 'NoCamera' ? 'Kamera tidak dijumpai. Ambil gambar barcode atau taip manual.'
+          : !window.isSecureContext ? 'Kamera perlukan HTTPS. Buka e-Parcel melalui https:// atau ambil gambar barcode.'
+            : e.message || 'Kamera tidak dapat dibuka.';
+      status(msg);
+    }
+  },
+  async fromPhoto(file) {
+    const status = (t) => { const el = document.getElementById('scan-status'); if (el) el.textContent = t; };
+    try {
+      status('Membaca gambar…');
+      const engine = await this.getEngine();
+      const img = await createImageBitmap(file);
+      let codes = await engine.detect(img).catch(() => []);
+      if (codes.length) this.found(codes[0]); else status('Barcode tidak dikesan. Cuba gambar lebih dekat & jelas, atau taip manual.');
+    } catch (e) { status(e.message || 'Gambar tidak dapat dibaca.'); }
+  },
+  found(code) {
+    if (navigator.vibrate) navigator.vibrate(80);
+    try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 1150; g.gain.value = 0.08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.09); } catch {}
+    const cb = this.onCode; this.onCode = null; closeSheet(); if (cb) cb(String(code).trim());
+  },
+  torch() { try { const t = this.stream.getVideoTracks()[0]; this.torchOn = !this.torchOn; t.applyConstraints({ advanced: [{ torch: this.torchOn }] }); } catch {} },
+  stop() { clearTimeout(this.timer); this.busy = false; if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; } }
+};
+function compressImage(file, max = 1000, q = 0.72) {
+  return new Promise((ok, bad) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { const s = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', q)); };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error('Gambar tidak dapat dibaca.')); };
+    img.src = url;
+  });
+}
+
+// ---------------------------------------------------------------- events
+const errMsg = (e) => (e && (e.userFacing || e.name === 'Error') && e.message) || 'Sesuatu tidak kena. Cuba lagi.';
+function showErr(id, e) { const el = document.getElementById(id); if (el) el.textContent = typeof e === 'string' ? e : errMsg(e); else toast(errMsg(e), false); }
+async function busy(btn, fn) {
+  if (ui.busy) return; ui.busy = true; const old = btn && btn.innerHTML; if (btn) { btn.disabled = true; btn.innerHTML = 'Sila tunggu…'; }
+  try { await fn(); } finally { ui.busy = false; if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = old; } }
+}
+function passkeyError(e) {
+  if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return 'Passkey dibatalkan.';
+  if (e && e.name === 'InvalidStateError') return 'Peranti ini sudah ada passkey untuk akaun anda.';
+  if (e && e.name === 'SecurityError') return 'Passkey perlukan HTTPS dan domain yang sah.';
+  return errMsg(e);
+}
+
+document.addEventListener('click', async (e) => {
+  const g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); return go(g.dataset.go); }
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const a = el.dataset.act, d = el.dataset;
+  if (a === 'backdrop') { if (e.target === el) closeSheet(); return; }
+  if (a === 'close') return closeSheet();
+  if (a === 'google-role') { ui.authRole = d.role; return render(); }
+  if (a === 'google-back') { ui.authView = 'login'; ui.signupRole = null; ui.googleCredential = ''; ui.googleIdentity = null; return render(); }
+  if (a === 'auth-view') { ui.authView = d.view; ui.signupRole = null; return render(); }
+  if (a === 'signup-as') { ui.authView = 'signup'; ui.signupRole = d.role || null; ui.college = ''; return render(); }
+  if (a === 'passkey-login') return busy(el, async () => { try { await Store.passkeyLogin(); go('home'); toast(`Selamat datang, ${first(Store.v.me.name)}!`); } catch (err) { showErr('auth-err', passkeyError(err)); } });
+  if (a === 'set-lang') { I18N.set(d.l); closeSheet(); render(); return toast(d.l === 'en' ? 'Language set to English.' : 'Bahasa ditukar kepada Bahasa Melayu.'); }
+  if (a === 'theme') { prefs.theme = prefs.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = prefs.theme; savePrefs(); return render(); }
+  if (a === 'push') {
+    if (!prefs.push) { if (!('Notification' in window)) return toast('Browser ini tidak menyokong notifikasi.', false); const p = await Notification.requestPermission(); if (p !== 'granted') return toast('Notifikasi tidak dibenarkan oleh browser.', false); }
+    prefs.push = !prefs.push; savePrefs(); render(); return toast(prefs.push ? 'Notifikasi browser dihidupkan.' : 'Notifikasi browser dimatikan.');
+  }
+  if (a === 'notifs') return notifSheet();
+  if (a === 'parcel') return parcelSheet(d.id);
+  if (a === 'book') return bookSheet(d.id);
+  if (a === 'verify') return verifySheet(d.id);
+  if (a === 'manage-unknown') return unknownSheet(d.id);
+  if (a === 'claim') return busy(el, async () => { try { await Store.act('claimParcel', { id: d.id, tracking: d.tracking }); closeSheet(); render(); toast('Tuntutan dihantar. MPK akan sahkan.'); } catch (err) { showErr('sheet-err', err); } });
+  if (a === 'fill') { const i = el.closest('form').querySelector(`[name=${d.target}]`); i.value = d.value; return i.focus(); }
+  if (a === 'ptab') { ui.parcelTab = d.tab; return render(); }
+  if (a === 'period') { ui.period = d.p; return render(); }
+  if (a === 'csv') return exportCSV();
+  if (a === 'print') return window.print();
+  if (a === 'edit-profile') return editProfileSheet();
+  if (a === 'logout') { await Store.logout(); ui.reg = null; location.hash = ''; render(); return toast('Anda telah log keluar.'); }
+  if (a === 'copy') { try { await navigator.clipboard.writeText(d.value); toast('Kod disalin.'); } catch { toast('Salin secara manual: ' + d.value); } return; }
+  if (a === 'regen') { await Store.act('regenInvite'); render(); return toast('Kod jemputan baharu dijana.'); }
+  if (a === 'add-passkey') return busy(el, async () => { try { await Store.addPasskey(deviceName()); closeSheet(); render(); toast('Passkey diaktifkan untuk ' + deviceName() + '.'); } catch (err) { toast(passkeyError(err), false); } });
+  if (a === 'rm-passkey') { if (!confirm(I18N.tr('Buang passkey ini? Anda masih boleh log masuk dengan kata laluan.'))) return; await Store.act('removePasskey', { id: d.id }); render(); return toast('Passkey dibuang.'); }
+  if (a === 'to-counter') { ui.counter = { q: d.code, sel: new Set(), method: 'Tunai', ref: '' }; closeSheet(); return go('counter'); }
+  if (a === 'method') { ui.counter.method = d.m; return render(); }
+  if (a === 'handover') {
+    const ids = [...ui.counter.sel], total = Store.v.parcels.filter((p) => ui.counter.sel.has(p.id)).reduce((s, p) => s + p.fee, 0);
+    return busy(el, async () => { try { const r = await Store.act('handover', { ids, method: ui.counter.method, amount: total, reference: ui.counter.ref }); ui.counter = { q: '', sel: new Set(), method: 'Tunai', ref: '' }; render(); toast(`Selesai! ${ids.length} parcel diserahkan · ${money(r.tx.amount)} (${r.tx.method}).`); } catch (err) { showErr('counter-err', err); } });
+  }
+  if (a === 'scan') return Scanner.open((code) => { const t = EP.normTracking(code); if (!t) return toast('Kod diimbas bukan nombor tracking. Cuba barcode lain pada label.', false); if (ui.reg.result) { ui.reg.result.tracking = t; ui.reg.result.bc = true; } render(); toast('Barcode diimbas: ' + t); });
+  if (a === 'torch') return Scanner.torch();
+  if (a === 'reg-size') { ui.reg.size = d.size; return render(); }
+  if (a === 'reg-next') { ui.reg = freshReg(); return render(); }
 });
-function authConfigured(){return Boolean(authConfig.apiBaseUrl)}
-function authUrl(path){return authConfig.apiBaseUrl.replace(/\/$/,'')+path}
-async function authPost(path,payload={}){if(!authConfigured())throw new Error('Auth backend belum dikonfigurasi.');const response=await fetch(authUrl(path),{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!response.ok)throw new Error((await response.text())||`Server auth error (${response.status})`);return response.json()}
-function decodeBase64Url(value){const normalized=value.replace(/-/g,'+').replace(/_/g,'/');const padded=normalized+'='.repeat((4-normalized.length%4)%4);const binary=atob(padded);return Uint8Array.from(binary,c=>c.charCodeAt(0))}
-function encodeBase64Url(buffer){let binary='';new Uint8Array(buffer).forEach(byte=>binary+=String.fromCharCode(byte));return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
-function creationOptions(options){return {...options,challenge:decodeBase64Url(options.challenge),user:{...options.user,id:decodeBase64Url(options.user.id)},excludeCredentials:(options.excludeCredentials||[]).map(c=>({...c,id:decodeBase64Url(c.id)}))}}
-function requestOptions(options){return {...options,challenge:decodeBase64Url(options.challenge),allowCredentials:(options.allowCredentials||[]).map(c=>({...c,id:decodeBase64Url(c.id)}))}}
-function serializeCredential(credential){const r=credential.response,result={id:credential.id,rawId:encodeBase64Url(credential.rawId),type:credential.type,authenticatorAttachment:credential.authenticatorAttachment,clientExtensionResults:credential.getClientExtensionResults(),response:{clientDataJSON:encodeBase64Url(r.clientDataJSON)}};if(r.attestationObject)result.response.attestationObject=encodeBase64Url(r.attestationObject);if(r.authenticatorData)result.response.authenticatorData=encodeBase64Url(r.authenticatorData);if(r.signature)result.response.signature=encodeBase64Url(r.signature);if(r.userHandle)result.response.userHandle=encodeBase64Url(r.userHandle);if(r.getTransports)result.response.transports=r.getTransports();return result}
-function showPasskeyOffer(){modal('Log masuk lebih pantas dengan passkey','Simpan passkey pada iPhone, Android atau Windows. Selepas itu, anda boleh log masuk dengan Face ID, cap jari, PIN peranti atau passkey merentas peranti.',`<div class="banner"><span>🔐</span><div><strong>Passkey untuk akaun e-Parcel</strong>Passkey disimpan oleh password manager/platform anda. e-Parcel hanya menyimpan public key pada server.</div></div>${!authConfigured()?`<p style="margin-top:12px">Pendaftaran passkey sebenar akan aktif selepas backend auth dikonfigurasi.</p>`:''}`,`<div class="form-actions"><button class="quiet" data-action="close-modal">${!authConfigured()?'Nanti':'Bukan sekarang'}</button><button class="primary" data-action="passkey-register">Daftar passkey</button></div>`)}
-async function registerPasskey(){if(!authConfigured()){toast('Passkey perlukan backend WebAuthn yang belum dikonfigurasi.');return}if(!state.authenticated){toast('Daftar passkey memerlukan akaun yang disahkan oleh server.');return}if(!window.isSecureContext||!navigator.credentials||!window.PublicKeyCredential){toast('Passkey perlukan browser yang serasi dan sambungan HTTPS (localhost boleh untuk demo).');return}try{const result=await authPost('/auth/passkey/register/options',{role:state.role}),options=creationOptions(result.options||result),credential=await navigator.credentials.create({publicKey:options});if(!credential)throw new Error('Pendaftaran passkey dibatalkan.');await authPost('/auth/passkey/register/verify',{credential:serializeCredential(credential)});closeModal();toast('Passkey berjaya didaftarkan pada akaun ini.')}catch(error){console.error(error);toast(error.name==='NotAllowedError'?'Pendaftaran passkey dibatalkan.':error.message||'Tak dapat daftar passkey sekarang.')}}
-async function loginWithPasskey(){if(!window.isSecureContext||!navigator.credentials||!window.PublicKeyCredential){toast('Passkey perlukan browser yang serasi dan sambungan HTTPS.');return}try{const result=await authPost('/auth/passkey/login/options',{role:state.role}),options=requestOptions(result.options||result),credential=await navigator.credentials.get({publicKey:options});if(!credential)throw new Error('Log masuk passkey dibatalkan.');const verified=await authPost('/auth/passkey/login/verify',{credential:serializeCredential(credential),role:state.role});state.authenticated=true;if(verified.user)state.user={...state.user,...verified.user};state.role=verified.user?.role||state.role;state.view='app';state.page='home';render()}catch(error){console.error(error);toast(error.name==='NotAllowedError'?'Log masuk passkey dibatalkan.':error.message||'Passkey tidak dijumpai atau tidak dapat disahkan.')}}
-function loginDemo(preserveProfile=false){state.view='app';state.page='home';state.authenticated=false;if(preserveProfile)saveProfile();else state.user={...state.profiles[state.role]};state.signup=false;render();if(preserveProfile)setTimeout(showPasskeyOffer,80)}
-document.addEventListener('submit',async e=>{if(e.target.id==='auth-form'){e.preventDefault();const wasSignup=state.signup,fd=new FormData(e.target);if(wasSignup){if(state.role==='student'){state.user.name=fd.get('name')||'Student Demo';state.user.email=fd.get('email');state.user.phone=fd.get('phone');state.user.matric=fd.get('matric');state.user.accountId=fd.get('matric');state.user.gender=fd.get('gender');state.user.college=fd.get('college')==='Others'?fd.get('otherCollege'):fd.get('college');state.user.block=fd.get('block')||''}else if(state.role==='admin'){state.user.name=fd.get('name')||'Admin Demo';state.user.email=fd.get('email');state.user.phone=fd.get('phone');state.user.gender=fd.get('gender');state.user.adminType=fd.get('adminType');state.user.accountId=fd.get('matric')}else{state.user.name=fd.get('company')+' Courier';state.user.company=fd.get('company');state.user.courierId=fd.get('courierId');state.user.accountId=fd.get('courierId');state.user.phone=fd.get('phone');state.user.gender=fd.get('gender')}toast('Akaun demo berjaya didaftarkan.')}loginDemo(wasSignup)}if(e.target.id==='booking-form'){e.preventDefault();const fd=new FormData(e.target),ids=fd.getAll('parcel'),date=formatMalaysiaDate(malaysiaDateFromKey(fd.get('date')),{day:'numeric',month:'long',year:'numeric'});if(!ids.length){toast('Pilih sekurang-kurangnya satu parcel.');return}ids.forEach(id=>{const p=state.parcels.find(x=>x.id===id);if(p){p.status='scheduled';p.date=date}});closeModal();renderApp();toast(`Pengambilan dijadualkan pada ${date}.`)} });
-document.addEventListener('submit',e=>{
- if(e.target.id==='profile-form'){e.preventDefault();const fd=new FormData(e.target);const completingNewAccount=state.googleAccountNew;state.user.name=fd.get('name');state.user.email=fd.get('email');state.user.phone=fd.get('phone');state.user.gender=fd.get('gender');if(state.role==='student'){state.user.matric=fd.get('accountId');state.user.accountId=fd.get('accountId');state.user.college=fd.get('college');state.user.block=fd.get('block')}else if(state.role==='admin'){state.user.adminType=fd.get('adminType');state.user.accountId=fd.get('accountId')}else{state.user.company=fd.get('company');state.user.courierId=fd.get('accountId');state.user.accountId=fd.get('accountId')}if(state.profilePhotoDraft)state.user.photo=state.profilePhotoDraft;state.profilePhotoDraft=null;if(state.profileSetupRequired&&!profileIsComplete(state.role,state.user)){toast('Sila lengkapkan semua maklumat profil dahulu.');return}state.profileSetupRequired=false;saveProfile();state.googleAccountNew=false;closeModal();renderApp();toast(completingNewAccount?'Akaun e-Parcel demo berjaya didaftarkan.':'Maklumat profil berjaya dikemas kini.')}
- if(e.target.id==='location-form'){e.preventDefault();const fd=new FormData(e.target),p=state.parcels.find(x=>x.id===fd.get('parcelId')),location=fd.get('location').trim();if(!p)return;if(!location){toast('MPK perlu isi lokasi simpanan.');return}p.location=location;p.locationUpdatedAt=new Date().toISOString();closeModal();renderApp();toast('Lokasi simpanan dikemas kini oleh MPK.')}
- if(e.target.id==='counter-payment-form'){e.preventDefault();const fd=new FormData(e.target),p=state.parcels.find(x=>x.id===fd.get('parcelId')),amount=Number(fd.get('amount')),method=fd.get('method'),reference=(fd.get('reference')||'').trim();if(!p||p.status!=='awaiting_payment'){toast('Parcel ini tiada dalam barisan kaunter.');return}if(!Number.isFinite(amount)||amount<0){toast('Masukkan jumlah bayaran yang sah.');return}if(method!=='Tunai'&&!reference){toast('Masukkan nombor rujukan untuk bayaran QR atau pindahan bank.');return}const tx={id:'TX-'+Date.now().toString().slice(-9),createdAt:new Date().toISOString(),parcelId:p.id,tracking:p.tracking,student:p.recipient,matric:p.matric,method,category:method,amount,reference,recordedBy:state.user.accountId||state.user.name};state.transactions.unshift(tx);p.status='collected';p.payMethod=method;p.price=amount;p.paymentReference=reference;p.transactionId=tx.id;p.handoverDate=formatMalaysiaDate(new Date());p.paymentRecordedAt=tx.createdAt;closeModal();state.page='counter';renderApp();toast(`Bayaran ${money(amount)} direkod · ${method} · ${tx.id}`)}
- if(e.target.id==='chat-form'){e.preventDefault();const question=new FormData(e.target).get('question')?.trim();if(!question)return;state.chatMessages.push({from:'user',text:question},{from:'ai',text:answerChat(question)});renderApp();setTimeout(()=>{const el=document.querySelector('#chat-messages');if(el)el.scrollTop=el.scrollHeight},0)}
+
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.dataset.reg) {
+    ui.reg[t.dataset.reg] = t.value;
+    return;
+  }
+  if (t.dataset.input === 'search') { ui.search = t.value; const pos = t.selectionStart; render(); const n = document.querySelector('[data-input=search]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } return; }
+  if (t.dataset.input === 'ref') ui.counter.ref = t.value;
 });
-document.addEventListener('change',e=>{
- if(e.target.id==='statement-period'){state.statementPeriod=e.target.value;renderApp()}
- if(e.target.id==='counter-method'){const electronic=e.target.value!=='Tunai',wrap=document.querySelector('#reference-wrap'),input=wrap?.querySelector('input');wrap?.classList.toggle('hidden',!electronic);if(input)input.required=electronic}
- if(e.target.id==='label-upload'||e.target.id==='proof-upload'){const file=e.target.files?.[0];if(!file)return;const target=e.target.id==='label-upload'?'#label-preview':'#proof-preview';const img=document.querySelector(target);img.src=URL.createObjectURL(file);img.classList.remove('hidden');if(e.target.id==='proof-upload')document.querySelector('#match-result')?.classList.remove('hidden')}
- if(e.target.id==='profile-photo'){const file=e.target.files?.[0];if(file){const reader=new FileReader();reader.onload=()=>{const image=new Image();image.onload=()=>{const scale=Math.min(1,256/Math.max(image.width,image.height)),canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);state.profilePhotoDraft=canvas.toDataURL('image/jpeg',.78);const avatar=document.querySelector('.profile-photo-edit .avatar');if(avatar)avatar.innerHTML=`<img src="${state.profilePhotoDraft}" alt="Pratonton gambar profil" />`};image.src=reader.result};reader.readAsDataURL(file)}}
- if(e.target.id==='college-select'){const other=e.target.value==='Others',otherWrap=document.querySelector('#other-college-wrap'),blockWrap=document.querySelector('#block-wrap');otherWrap.classList.toggle('hidden',!other);blockWrap.classList.toggle('hidden',other);if(other){otherWrap.querySelector('input').required=true}else{otherWrap.querySelector('input').required=false}}
- if(e.target.name==='gender'||e.target.id==='college-select'){const gender=document.querySelector('[name="gender"]')?.value,college=document.querySelector('#college-select')?.value,sel=document.querySelector('[name="block"]');if(sel&&college==='KOSASS'){const opts=gender==='Lelaki'?['Napuh','Pelanduk','Kijang','Helang']:gender==='Perempuan'?['Raja Udang','Seladang','Rusa','Merpati','Rajawali','Enggang']:[];sel.innerHTML='<option value="">Pilih blok</option>'+opts.map(x=>`<option>${x}</option>`).join('');document.querySelector('#block-wrap').classList.toggle('hidden',!gender);sel.required=!!gender}}
- if(e.target.id==='admin-type'){const mpk=e.target.value==='MPK',invite=document.querySelector('[name="invite"]');document.querySelector('#admin-email-wrap label').textContent=mpk?'Email pelajar':'Email staf';document.querySelector('#admin-id-wrap label').textContent=mpk?'No. matrik':'Staff ID';document.querySelector('#admin-id-wrap input').placeholder=mpk?'Contoh: GS61234':'ID staf';document.querySelector('#admin-email-wrap input').required=true;document.querySelector('#admin-id-wrap input').required=true;if(invite){invite.required=mpk;invite.closest('.field')?.classList.toggle('hidden',!mpk)}}
- if(e.target.id==='parcel-filter'||e.target.id==='parcel-search'){state.parcelSearch=document.querySelector('#parcel-search')?.value.toLowerCase()||'';if(e.target.id==='parcel-filter')state.parcelFilter=e.target.value;const container=document.querySelector('#parcel-results');if(container){const rows=filteredParcels().filter(p=>`${p.tracking} ${p.courier} ${p.recipient} ${p.matric}`.toLowerCase().includes(state.parcelSearch));container.innerHTML=rows.length?rows.map(p=>parcelRow(p,state.role==='student'&&p.status==='ready'?'book':'')).join(''):`<div class="empty">Tiada parcel ditemui.</div>`}}});
-document.addEventListener('input',e=>{if(e.target.id==='parcel-search')e.target.dispatchEvent(new Event('change',{bubbles:true}))});
-refreshSeedDemoDates();render();setInterval(updateMalaysiaClock,30000);
+
+document.addEventListener('change', async (e) => {
+  const t = e.target, c = t.dataset.change;
+  if (t.closest('.sheet') && (t.type === 'radio' || t.type === 'checkbox')) {
+    t.closest('.field, .sheet-body').querySelectorAll(`input[name="${t.name}"]`).forEach((i) => { const l = i.closest('.chip, .choice-card, .result'); if (l) l.classList.toggle('on', i.checked); });
+  }
+  if (c === 'college') { ui.college = t.value; const f = t.form, keep = Object.fromEntries(new FormData(f)); render(); const nf = document.querySelector('[data-form=signup]'); Object.entries(keep).forEach(([k, val]) => { const i = nf.elements[k]; if (i && k !== 'block') i.value = val; }); return; }
+  if (c === 'counter-sel') { t.checked ? ui.counter.sel.add(t.value) : ui.counter.sel.delete(t.value); return render(); }
+  if (c === 'reg-photo' && t.files[0]) return readLabel(t.files[0]);
+  if (c === 'photo' && t.files[0]) { try { const photo = await compressImage(t.files[0], 320, 0.8); const me = Store.v.me; await Store.act('updateProfile', { name: me.name, phone: me.phone, photo }); render(); toast('Gambar profil dikemas kini.'); } catch (err) { toast(errMsg(err), false); } return; }
+  if (c === 'scan-photo' && t.files[0]) return Scanner.fromPhoto(t.files[0]);
+});
+
+document.addEventListener('submit', async (e) => {
+  const f = e.target, k = f.dataset.form; if (!k) return; e.preventDefault();
+  const data = Object.fromEntries(new FormData(f)), btn = f.querySelector('[type=submit]');
+  if (k === 'login') return busy(btn, async () => { try { await Store.login(data.id, data.password); go('home'); toast(`Selamat datang, ${first(Store.v.me.name)}!`); } catch (err) { showErr('auth-err', err); } });
+  if (k === 'signup') return busy(btn, async () => {
+    try {
+      if (!ui.googleCredential || !ui.signupRole) EP.fail('Sahkan akaun Google dahulu.');
+      await Store.googleSignup(ui.googleCredential, data, ui.signupRole);
+      ui.googleCredential = ''; ui.googleIdentity = null; ui.authView = 'login'; ui.signupRole = null;
+      go('home'); toast('Akaun Google berjaya didaftarkan!');
+      if (passkeySupported()) setTimeout(passkeyPromptSheet, 500);
+    }
+    catch (err) { showErr('auth-err', err); }
+  });
+  if (k === 'book') return busy(btn, async () => {
+    const ids = new FormData(f).getAll('ids');
+    try { if (!ids.length) throw Object.assign(new Error('Pilih sekurang-kurangnya satu parcel.'), { userFacing: true }); await Store.act('schedulePickup', { ids, date: data.date, slot: data.slot }); closeSheet(); render(); toast(`Masa ambil disahkan: ${dayLabel(data.date)}, ${data.slot}.`); } catch (err) { showErr('sheet-err', err); }
+  });
+  if (k === 'verify') return busy(btn, async () => {
+    const size = data.size, fee = EP.sizeOf(size).fee;
+    try { const r = await Store.act('verifyParcel', { id: data.id, location: data.location, size, fee }); closeSheet(); render(); toast(`Disahkan. Kod ambil ${r.code} dihantar kepada pelajar.`); } catch (err) { showErr('sheet-err', err); }
+  });
+  if (k === 'unknown') return busy(btn, async () => {
+    try { await Store.act('shelveUnknown', { id: data.id, location: data.location }); if (data.matric) await Store.act('assignOwner', { id: data.id, matric: data.matric, tracking: data.tracking }); closeSheet(); render(); toast(data.matric ? 'Pemilik ditetapkan — parcel dipindah ke Semak parcel.' : 'Lokasi disimpan.'); } catch (err) { showErr('sheet-err', err); }
+  });
+  if (k === 'find') return busy(btn, async () => {
+    try { const r = await Store.act('lookupUnknown', { tracking: data.tracking }); findSheet(data.tracking, r); } catch (err) { showErr('find-err', err); }
+  });
+  if (k === 'profile') return busy(btn, async () => { try { await Store.act('updateProfile', data); closeSheet(); render(); toast('Profil disimpan.'); } catch (err) { showErr('sheet-err', err); } });
+  if (k === 'counter' || k === 'quick-counter') { ui.counter = { q: data.q || '', sel: new Set(), method: 'Tunai', ref: '' }; if (k === 'quick-counter') return go('counter'); return render(); }
+  if (k === 'reg') return busy(btn, async () => {
+    const r = ui.reg, res = r.result || {};
+    const p = { tracking: res.tracking || null, courier: r.courier || Store.v.me.company, size: r.size, labelPhoto: r.photo, extracted: res.match ? { ...res.extracted, matric: res.match.matric } : res.extracted, source: res.source || (res.bc ? 'barcode' : 'tiada') };
+    try { const out = await Store.act('addParcel', p); r.done = { tracking: p.tracking, name: out.recipient ? out.recipient.name : '', status: out.status }; render(); window.scrollTo(0, 0); } catch (err) { showErr('reg-err', err); }
+  });
+});
+
+function afterRender(page) {
+  if (page === 'counter') { const i = document.getElementById('cq'); if (i && !ui.counter.q && window.matchMedia('(min-width:821px)').matches) i.focus(); }
+}
+
+// ---------------------------------------------------------------- boot
+(async function boot() {
+  try { await Store.init(); } catch (e) { console.error(e); }
+  render();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') { /* offline shell could be added here */ }
+})();

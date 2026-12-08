@@ -1,0 +1,10 @@
+{
+  "name": "e-Parcel — Parcel kolej UPM",
+  "short_name": "e-Parcel",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4f7fb",
+  "theme_color": "#1458d4",
+  "lang": "ms",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
