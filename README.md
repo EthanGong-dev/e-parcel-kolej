@@ -6,13 +6,13 @@ A responsive front-end prototype for the UPM college parcel hub. It uses plain H
 
 1. Open the `IlmuCode Hackathon` folder in VS Code.
 2. Open `index.html` in a browser. For a smoother preview, use the VS Code **Live Server** extension.
-3. Use **Daftar sekarang** to preview signup fields, or use the demo login form.
-4. In the app, use the top-right role selector to switch between Student, MPK Admin and Courier demos.
+3. Choose Student, MPK or Courier, then sign in with Google. Student and MPK use a UPM account; Courier uses a Gmail account.
+4. Use the top-right **Demo** button to preview the Student, MPK Admin and Courier dashboards.
 
 ## Demo features
 
-- Role-based signup forms and demo sign-in.
-- A passkey login option and a first-signup passkey setup prompt.
+- Google Sign-In creates a browser-saved demo account on first use, then restores that account profile on later sign-ins. Student matric is read from the UPM student email and capitalized; Student and MPK complete their profile before continuing.
+- A passkey browser client prepared for a future authenticated backend.
 - Clickable dashboard statistics for MPK, students and couriers, with relevant status filters on parcel records.
 - Courier's **Gambar label parcel** shortcut opens the intake form and focuses the label-photo upload.
 - Quick settings for light/dark theme and notification on/off, plus a role-specific notification panel.
@@ -28,7 +28,7 @@ A responsive front-end prototype for the UPM college parcel hub. It uses plain H
 
 ## Prototype limits
 
-Parcel, counter and transaction data reset when the page reloads. Profile edits, theme and notification preferences are stored in this browser. The email/password form, FAQ chat answers, parcel AI, image matching, push notifications and payment are demo-only. The passkey browser client is prepared, but needs a real authentication backend before it can register or verify credentials.
+Parcel, counter and transaction data reset when the page reloads. Profile edits, theme and notification preferences are stored in this browser. Google login checks the returned email in the browser for this prototype; production access control still needs server-side ID-token verification. FAQ chat answers, parcel AI, image matching, push notifications and payment are demo-only. The passkey browser client is prepared, but needs a real authentication backend before it can register or verify credentials.
 
 ## Enable passkeys
 
